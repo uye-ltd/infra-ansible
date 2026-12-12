@@ -1,0 +1,84 @@
+---
+# One-off, idempotent retirement of the infra-vault stack. Nothing reads Vault any more:
+# MongoDB and RabbitMQ passwords live in /etc/uye-deploy/secrets and the executor no longer
+# manages vault-unseal or policies.
+#
+# Run only after playbooks/uye-deploy.yml has reinstalled the executor without the
+# infra-vault release group.
+#
+# Stops and removes the infra-vault Compose containers (vault, vault-unseal) and removes
+# vault-net when nothing is attached. Deliberately kept, so Vault can be restored later:
+#   - volumes infra-vault_vault-data and infra-vault_vault-logs
+#   - /etc/uye-deploy/secrets/vault-token and vault-unseal-key
+#   - the checkout /home/ghrunner/infra-vault
+- name: Retire the infra-vault stack
+  hosts: servers
+  become: true
+  vars:
+    vault_retire_project: infra-vault
+    vault_retire_network: vault-net
+  tasks:
+    - name: Read executor allowlist
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: vault_retire_targets
+
+    - name: Require executor reinstalled without the infra-vault group
+      ansible.builtin.assert:
+        that:
+          - >-
+            (vault_retire_targets.content | b64decode | from_json).groups
+            | selectattr('name', 'equalto', vault_retire_project) | list | length == 0
+        fail_msg: /etc/uye-deploy/targets.json still lists infra-vault; run playbooks/uye-deploy.yml first
+
+    - name: List infra-vault Compose containers
+      ansible.builtin.command:
+        argv: [docker, ps, -aq, --filter, "label=com.docker.compose.project={{ vault_retire_project }}"]
+      register: vault_retire_containers
+      changed_when: false
+      check_mode: false
+
+    # `docker rm` without -v keeps every volume.
+    - name: Stop and remove infra-vault containers, keeping volumes
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'rm', '--force'] + vault_retire_containers.stdout_lines }}"
+      changed_when: true
+      when: vault_retire_containers.stdout_lines | length > 0
+
+    - name: Inspect vault-net
+      ansible.builtin.command:
+        argv: [docker, network, inspect, "{{ vault_retire_network }}"]
+      register: vault_retire_net
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Remove vault-net when no container is attached
+      ansible.builtin.command:
+        argv: [docker, network, rm, "{{ vault_retire_network }}"]
+      register: vault_retire_net_rm
+      changed_when: vault_retire_net_rm.rc == 0
+      failed_when: vault_retire_net_rm.rc != 0 and 'not found' not in vault_retire_net_rm.stderr
+      when:
+        - vault_retire_net.rc == 0
+        - (vault_retire_net.stdout | from_json | first).Containers | default({}, true) | length == 0
+
+    - name: Report vault-net kept because containers are still attached
+      ansible.builtin.debug:
+        msg: >-
+          vault-net kept; attached:
+          {{ (vault_retire_net.stdout | from_json | first).Containers | dict2items | map(attribute='value.Name') | join(', ') }}
+      when:
+        - not ansible_check_mode
+        - vault_retire_net.rc == 0
+        - (vault_retire_net.stdout | from_json | first).Containers | default({}, true) | length > 0
+
+    - name: Verify every remaining release group
+      ansible.builtin.command:
+        argv: [/usr/local/libexec/uye-deploy, --check]
+      register: vault_retire_check
+      until: "'executor already running' not in vault_retire_check.stderr"
+      retries: 20
+      delay: 15
+      changed_when: false
+      check_mode: false
