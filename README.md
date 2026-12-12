@@ -12,11 +12,11 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `docker` | Docker CE + Compose plugin |
 | `git` | Clone and keep in sync git repositories (public HTTPS + private via GitHub App) |
 | `caddy` | Caddy web server (reverse proxy, HTTPS via ACME) |
-| `edge` | Prepare signed NGINX edge, Cloudflare DNS certificate and explicit Caddy cutover |
+| `edge` | infra-edge checkout, Cloudflare DNS certificate and renewal cron |
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `runner` | Self-hosted GitHub Actions runner (ghrunner user, AppArmor, iptables egress policy) |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-vault, infra-edge, infra-portainer and infra-postgres |
 
 ## Quick start
 
@@ -209,16 +209,43 @@ ansible-playbook -i inventory/hosts.yml playbooks/filebrowser.yml
 # Mount block devices (configure storage_mounts in host_vars first)
 ansible-playbook -i inventory/hosts.yml playbooks/storage.yml
 
-# Prepare the server for the self-hosted GitHub Actions runner (set RUNNER_GITHUB_TOKEN first)
-ansible-playbook -i inventory/hosts.yml playbooks/runner.yml
+# Install or update the signed release executor (allowlist, Compose manifests, timer)
+ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml
 
-# After infra-postgres is merged, signed and public in GHCR, register its two plugins,
-# create the server-only secrets, and verify an initial backup.
+# First Postgres install: add infra-postgres to the executor allowlist, create the
+# server-only secrets, provision tenants and verify an initial backup.
 ansible-playbook -i inventory/hosts.yml playbooks/postgres.yml
 
 # Run everything at once (requires secrets/wireguard.yml)
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml
 ```
+
+### Signed release executor
+
+`playbooks/uye-deploy.yml` installs `/usr/local/libexec/uye-deploy`, its allowlist
+(`/etc/uye-deploy/targets.json`), the fixed Compose manifests and the systemd timer.
+Timer and Postgres target state come from inventory (`uye_deploy_timer_enabled`,
+`uye_deploy_postgres_enabled` in `host_vars`), so reruns keep the timer running and
+keep infra-postgres in the allowlist. Vault credentials are not managed by Ansible:
+`/etc/uye-deploy/secrets/vault-token` and `vault-unseal-key` must already exist.
+
+### Retiring the self-hosted runner (one-off)
+
+CI runs on GitHub-hosted runners. To remove the old `infra-runner` stack from a
+server, run in this order, only after every repository builds on GitHub-hosted runners:
+
+```bash
+# 1. Reinstall the executor without the infra-runner release group
+ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml --check --diff
+ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml
+
+# 2. Remove controller, poller, job runners, egress chains, AppArmor profile,
+#    the 8080/tcp VPN rule and /home/ghrunner/infra-runner (idempotent)
+ansible-playbook -i inventory/hosts.yml playbooks/runner-decommission.yml --check
+ansible-playbook -i inventory/hosts.yml playbooks/runner-decommission.yml
+```
+
+Kata, `/etc/docker/daemon.json` and the `ghrunner` user are left in place.
 
 ### Setting up the GitHub App for private repos
 
@@ -338,48 +365,20 @@ This will:
 
 Caddy reloads its config gracefully on change — running connections are not dropped.
 
-### Prepared migration to infra-edge
-
-The live Caddy routes are prepared in `infra-edge` for `navidrome.uye.rocks`
-(public) and `filebrowser.uye.rocks`, `vault.uye.rocks`, `portainer.uye.rocks`
-(VPN `10.0.0.0/24` only). `navidromed.uye.rocks` is retired. Production NGINX
-uses host networking so the three loopback backends remain reachable and the
-VPN source address is preserved. The unfinished UYE Go Gateway site stays
-disabled in production.
-
-These playbooks do nothing until explicitly run. First publish and sign the
-`infra-edge` image in GitHub Actions, make its GHCR package public, and ensure
-the prepared code is on `infra-edge/main`. Then run:
+### infra-edge
 
 ```bash
 ansible-playbook -i inventory/hosts.yml playbooks/edge-prepare.yml
 ```
 
-This clones `infra-edge`, writes a private Certbot credential using the same
-Cloudflare DNS token as Caddy, issues the four-domain certificate via DNS-01,
-and schedules renewals. It leaves Caddy and the runner deployer untouched.
-The edge `.env` uses `/workspace-edge` Compose paths for the deployer container;
-the playbook passes host paths explicitly for certificate issuance. The file is
-`ghrunner:root` mode `0640`, readable by the deployer without granting access
-to other host users.
+This clones `infra-edge` to `/home/ghrunner/infra-edge`, writes a private Certbot
+credential using the same Cloudflare DNS token as Caddy, issues the four-domain
+certificate via DNS-01 and schedules a daily renewal cron. The signed NGINX
+image itself is deployed by the `uye_deploy` executor
+(`/etc/uye-deploy/compose/edge.yml`). While `/etc/infra-edge-active` exists,
+`site.yml` and `caddy.yml` do not restart Caddy.
 
-At the agreed maintenance window, run:
-
-```bash
-ansible-playbook -i inventory/hosts.yml playbooks/edge-cutover.yml
-```
-
-The cutover stops Caddy, appends the edge plugin to the runner's existing
-`COMPOSE_FILE`, and waits for deployer to verify and start the signed image.
-Failure automatically restores Caddy. After a successful cutover,
-`/etc/infra-edge-active` prevents `site.yml` and `caddy.yml` from restarting
-Caddy. To roll back later:
-
-```bash
-ansible-playbook -i inventory/hosts.yml playbooks/edge-rollback.yml
-```
-
-Verify HTTPS routing from VPN and a non-VPN client after cutover; the nginx
+Verify HTTPS routing from VPN and a non-VPN client after edge changes; the nginx
 container healthcheck alone does not prove that every backend answers.
 
 ### Key defaults (`roles/caddy/defaults/main.yml`)
@@ -770,125 +769,3 @@ sudo systemctl daemon-reload
 ```
 
 Then re-run the playbook.
-
----
-
-## Setting up the self-hosted GitHub Actions runner
-
-The `runner` role prepares a server to host [uye/infra-runner](https://github.com/uye-ltd/infra-runner) — a hardened, ephemeral GitHub Actions runner pool. Each CI job runs in a fresh container that is destroyed on completion. The deployer health endpoint is exposed only on the WireGuard VPN (`10.0.0.0/24`); no runner ports are public.
-
-### What the playbook does
-
-| Step | What happens |
-|---|---|
-| User | Creates the `ghrunner` service account and adds it to the `docker` group |
-| Docker | Preserves the installed Kata runtime registration in daemon.json; runner job networks request explicit subnets |
-| AppArmor | Installs and loads the `infra-runner` MAC profile from the cloned repo |
-| Egress | Enables `infra-runner-egress.service`, which reapplies the dedicated runner chains after Docker starts/restarts without replacing UFW |
-| Repository | Clones `https://github.com/uye-ltd/infra-runner.git` to `/home/ghrunner/infra-runner` |
-| `.env` | Templates GitHub App credentials and runner pool config as owner `ghrunner`, group `root`, mode `0640`; the controller generates and auto-refreshes its own installation tokens at runtime |
-| Compose override | Templates `docker-compose.override.yml` mounting the GitHub App private key read-only into the controller container |
-| UFW | Opens the deployer health port (`8080/tcp`) from the VPN subnet only |
-
-### Prerequisites
-
-The GitHub App (`git_github_app`) must be configured in `host_vars/<host>.yml` with the following **organization-level** permissions:
-
-| Permission | Level |
-|---|---|
-| Self-hosted runners | Read & write |
-| Members | Read |
-
-No PAT is required. The controller generates and refreshes its own short-lived installation tokens using the App credentials.
-
-> **GHCR packages must be public.** GitHub App installation tokens cannot authenticate to
-> GHCR regardless of the `Packages: Read` permission. The controller and deployer pull
-> images anonymously. If packages are private, use a classic PAT with `read:packages` as
-> `GITHUB_TOKEN` in `.env` instead.
-
-### Step 1 — Review host_vars
-
-`inventory/host_vars/uye-home.yml` already has the runner section pre-configured. Verify `git_github_app` is set (it is shared with the `git` role):
-
-```yaml
-git_github_app:
-  app_id: "123456"
-  installation_id: "78901234"
-  key_path: /path/to/github-app.pem
-```
-
-Override any pool defaults in the same file if needed (see `roles/runner/defaults/main.yml` for the full list):
-
-```yaml
-runner_desired_idle: "2"
-runner_memory: "6g"
-runner_kaniko_size: "2g"
-runner_runtime: "kata"  # set only after the server probe passes
-runner_cpus: "2"
-```
-
-### Step 2 — Run the playbook
-
-```bash
-# Dry-run first
-ansible-playbook -i inventory/hosts.yml playbooks/runner.yml --check --diff
-
-# Apply
-ansible-playbook -i inventory/hosts.yml playbooks/runner.yml
-```
-
-The playbook runs in two plays. Play 1 configures Docker; play 2 configures the runner. On an existing production host, review `docker compose config` before applying; the role updates its managed `.env` keys while preserving plugin-specific variables. Changes to `daemon.json` cause the Docker handler to restart Docker; use a maintenance window for those changes. The egress systemd unit itself can be updated without restarting Docker. For a targeted Kata setup and full probe on a server with the verified runner image already present, run `ansible-playbook -i inventory/hosts.yml playbooks/runner-kata.yml`; this targeted playbook leaves Docker and `.env` untouched.
-
-### Step 3 — Start the stack
-
-The playbook prepares the server but does not start the runner stack. Do this manually once as `ghrunner`:
-
-```bash
-ssh uye-home
-sudo -iu ghrunner
-cd ~/infra-runner
-docker compose build controller deployer   # build images locally on first deploy
-docker compose up -d
-```
-
-`controller` and `deployer` are built from source on the first deploy because no images exist in GHCR yet. After `docker compose up -d` the stack is running — stop here. The deployer takes over from this point: every push to `main` rebuilds and signs images, pushes them to GHCR, and the deployer applies updates automatically.
-
-Do **not** run `docker compose pull` manually after the first deploy — the images don't exist in GHCR yet and it will return `403 Forbidden`. Once CI has pushed at least one build, `docker compose pull` can be used to force an immediate update outside the normal poll cycle (packages must be public for this to work with GitHub App auth).
-
-### Step 4 — Verify
-
-```bash
-# From a machine on the WireGuard VPN:
-curl -s http://10.0.0.1:8080/health | jq .
-# → {"status":"ok","ts":"..."}
-
-# Controller logs (structured JSON):
-sudo -iu ghrunner
-docker compose -f ~/infra-runner/docker-compose.yml logs -f controller | jq -R '. as $line | try fromjson catch $line'
-```
-
-| Response | Meaning |
-|---|---|
-| `200 {"status":"ok"}` | Last poll cycle completed cleanly |
-| `503 {"status":"unhealthy"}` | Signature verification failed or `docker compose up` errored |
-
-### Required GitHub org setting
-
-**Settings → Actions → General → Fork pull request workflows →
-"Require approval for all outside collaborators"**
-
-This prevents PR workflows from unknown contributors from queuing at all.
-
-### Key defaults (`roles/runner/defaults/main.yml`)
-
-| Variable | Default | Description |
-|---|---|---|
-| `runner_user` | `ghrunner` | Dedicated service account |
-| `runner_repo_dest` | `/home/ghrunner/infra-runner` | Where the runner repo is cloned |
-| `runner_subnet` | `10.89.0.0/16` | Explicit job network range used by the egress policy |
-| `runner_vpn_subnet` | `10.0.0.0/24` | WireGuard VPN subnet; health port restricted to this |
-| `runner_health_port` | `8080` | Deployer health endpoint port |
-| `runner_desired_idle` | `2` | Warm idle runners kept ready |
-| `runner_memory` | `6g` | Memory limit per runner container |
-| `runner_cpus` | `2` | CPU limit per runner container |
-| `runner_apparmor_profile` | `infra-runner` | AppArmor profile name applied to every job container |

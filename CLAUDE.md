@@ -33,13 +33,13 @@ ansible-lint playbooks/<name>.yml
 | `git.yml` | git | |
 | `caddy.yml` | caddy | |
 | `edge-prepare.yml` | edge | Clone/configure edge and issue DNS-01 certificate; keeps Caddy live |
-| `edge-cutover.yml` | edge + cutover | Move 80/443 to signed edge via deployer; restore Caddy on failure |
-| `edge-rollback.yml` | edge rollback | Unregister edge and restore Caddy |
 | `storage.yml` | storage | |
 | `keygen.yml` | _(localhost only)_ | Run once before `wireguard.yml` — generates keypairs, writes `secrets/wireguard.yml` and `secrets/clients/*.conf` |
 | `wireguard.yml` | ufw, wireguard | Requires `secrets/wireguard.yml` (produced by `keygen.yml`) |
 | `filebrowser.yml` | filebrowser | |
-| `runner.yml` | docker, runner | Prepares server for self-hosted GitHub Actions runner; sets `RUNNER_GITHUB_TOKEN` in `.env` first |
+| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and Postgres target state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_postgres_enabled`) |
+| `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
+| `runner-decommission.yml` | _(tasks only)_ | One-off, idempotent removal of the retired self-hosted runner stack. Run once, after `uye-deploy.yml` and after every repo builds on GitHub-hosted runners |
 | `site.yml` | common → users → ufw → git → caddy → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout
@@ -54,11 +54,11 @@ roles/
   docker/           # Docker CE install (Debian + RedHat), docker group membership
   git/              # Clone/pull repos (public HTTPS + private SSH via GitHub App token)
   caddy/            # Caddy web server: apt repo, Caddyfile template, UFW rules, HTTPS via ACME
-  edge/             # infra-edge checkout, Certbot DNS credential, renewal, cutover and rollback
+  edge/             # infra-edge checkout, Certbot DNS credential, renewal cron
   wireguard/        # WireGuard server: install, sysctl, wg0.conf, UFW rules (51820/udp + 53 from VPN subnet), explicit iptables FORWARD/MASQUERADE, wg-quick service, dnsmasq
   filebrowser/      # FileBrowser binary, systemd unit, JSON config
   storage/          # Mount block devices via ansible.posix.mount, persist in /etc/fstab
-  runner/           # Self-hosted GitHub Actions runner: ghrunner user, AppArmor, systemd-managed egress policy, repo clone, .env, GHCR login
+  uye_deploy/       # Signed release executor: /usr/local/libexec/uye-deploy, targets.json allowlist, fixed Compose manifests, systemd timer, Postgres provision
 inventory/
   hosts.yml         # Static YAML inventory
   group_vars/       # Variables scoped to host groups
