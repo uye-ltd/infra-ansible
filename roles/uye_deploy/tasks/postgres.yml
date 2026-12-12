@@ -28,11 +28,20 @@
     filename: pgdg
     state: present
 
+# apt.postgresql.org is not always reachable from the host; refresh the apt cache only when the
+# client still has to be installed, so an unreachable mirror cannot block every later run.
+- name: Check installed PostgreSQL client
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, '-f=${Status}', postgresql-client-18]
+  register: uye_deploy_psql_client
+  changed_when: false
+  failed_when: false
+
 - name: Install matching PostgreSQL client
   ansible.builtin.apt:
     name: postgresql-client-18
     state: present
-    update_cache: true
+    update_cache: "{{ 'install ok installed' not in uye_deploy_psql_client.stdout }}"
 
 - name: Create trusted Postgres snapshot directories
   ansible.builtin.file:
