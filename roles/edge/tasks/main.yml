@@ -66,7 +66,7 @@
   when: not ansible_check_mode
   tags: [edge, prepare]
 
-- name: Obtain or retain four-domain certificate through Cloudflare DNS
+- name: Obtain, expand or retain the edge-sites certificate through Cloudflare DNS
   ansible.builtin.command:
     argv:
       - docker

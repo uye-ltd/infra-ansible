@@ -1,0 +1,140 @@
+---
+# Root-owned 0600 /etc/uye-deploy/secrets/uyepress.env, read by the server through Compose
+# env_file. Values are single-quoted so Compose does not interpolate `$` (argon2 hashes).
+#   managed          DSNs from the uyepress Postgres tenant and fixed settings; enforced every run
+#   session secret   generated once (seed-env.yml), never rotated
+#   admin hash       -e uyepress_admin_password_hash=...; written when given, kept otherwise
+#   app secrets      -e @file with uyepress_app_env: {UYEPRESS_TELEGRAM__BOT_TOKEN: ...};
+#                    each key written when given, kept otherwise (remove a key by hand)
+# When the file changes and the server is deployed, the server is recreated with the
+# executor's rendered manifest (signed digest) under the executor lock.
+- name: Record uyepress environment checksum before changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uyepress_env_path }}"
+  register: uye_deploy_uyepress_env_before
+
+- name: Check Postgres tenant secret file
+  ansible.builtin.stat:
+    path: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_uyepress_tenant_stat
+
+- name: Read Postgres tenant secret file
+  ansible.builtin.slurp:
+    src: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_uyepress_tenant_raw
+  when: uye_deploy_uyepress_tenant_stat.stat.exists or not ansible_check_mode
+  no_log: true
+
+- name: Extract uyepress tenant passwords without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uyepress_owner_password: >-
+      {{ (uye_deploy_uyepress_tenant_raw.content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYEPRESS_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uyepress_app_password: >-
+      {{ (uye_deploy_uyepress_tenant_raw.content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYEPRESS_APP_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Require the uyepress Postgres tenant
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_uyepress_owner_password | length == 64
+      - uye_deploy_uyepress_app_password | length == 64
+    fail_msg: >-
+      TENANT_UYEPRESS_* passwords are missing: merge infra-postgres postgres/tenants/uyepress.conf,
+      keep that checkout next to infra-ansible and run playbooks/postgres.yml first
+    success_msg: uyepress tenant passwords present
+  when: not (ansible_check_mode and not uye_deploy_uyepress_tenant_stat.stat.exists)
+  no_log: true
+
+- name: Validate uyepress operator inputs
+  ansible.builtin.assert:
+    that:
+      - >-
+        uyepress_admin_password_hash | default('') | length == 0 or
+        uyepress_admin_password_hash is match('^\$argon2id\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$')
+      - uyepress_app_env | default({}) is mapping
+      - >-
+        uyepress_app_env | default({}) | dict2items | rejectattr('key', 'match', '^UYEPRESS_[A-Z0-9_]+$') | list | length == 0
+      - >-
+        uyepress_app_env | default({}) | dict2items | map(attribute='key')
+        | intersect(uye_deploy_uyepress_reserved_keys) | list | length == 0
+      - >-
+        uyepress_app_env | default({}) | dict2items | map(attribute='value') | map('string')
+        | select('search', "['\n\r]") | list | length == 0
+    fail_msg: >-
+      uyepress_admin_password_hash must be an argon2id hash; uyepress_app_env keys must be
+      UYEPRESS_* names not managed here, values without quotes or newlines
+    success_msg: uyepress inputs valid
+  no_log: true
+
+- name: Seed the uyepress session secret once
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: "{{ uye_deploy_uyepress_env_path }}"
+    uye_deploy_secret_env_keys: [UYEPRESS_AUTH__SESSION_SECRET]
+
+- name: Write managed uyepress settings
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uyepress_env_path }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uye_deploy_uyepress_managed_env | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: not (ansible_check_mode and not uye_deploy_uyepress_tenant_stat.stat.exists)
+  no_log: true
+
+- name: Write the uyepress admin password hash when given
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uyepress_env_path }}"
+    regexp: '^UYEPRESS_AUTH__ADMIN_PASSWORD_HASH='
+    line: "UYEPRESS_AUTH__ADMIN_PASSWORD_HASH='{{ uyepress_admin_password_hash }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  when: uyepress_admin_password_hash | default('') | length > 0
+  no_log: true
+
+- name: Write uyepress app secrets when given
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uyepress_env_path }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uyepress_app_env | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+
+- name: Record uyepress environment checksum after changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uyepress_env_path }}"
+  register: uye_deploy_uyepress_env_after
+
+- name: Check for the executor's rendered uyepress server manifest
+  ansible.builtin.stat:
+    path: /var/lib/uye-deploy/rendered/uyepress-uyepress-server.yml
+  register: uye_deploy_uyepress_rendered
+
+# The executor only recreates a service when its image changes. Compose recreates the
+# container only if the resolved environment differs; --wait requires it to become healthy.
+- name: Recreate the deployed uyepress server with the changed environment
+  ansible.builtin.command:
+    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+           docker, compose, --project-name, uyepress, --project-directory, /etc/uye-deploy/compose,
+           -f, /var/lib/uye-deploy/rendered/uyepress-uyepress-server.yml,
+           up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', uyepress-server]
+  when:
+    - not ansible_check_mode
+    - uye_deploy_uyepress_rendered.stat.exists
+    - uye_deploy_uyepress_env_before.stat.checksum | default('') != uye_deploy_uyepress_env_after.stat.checksum | default('')
+  changed_when: true

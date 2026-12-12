@@ -71,7 +71,8 @@
          + ((uye_deploy_telemetry_enabled | bool) | ternary([uye_deploy_group_telemetry], []))
          + ((uye_deploy_mongodb_enabled | bool) | ternary([uye_deploy_group_mongodb], []))
          + ((uye_deploy_rabbitmq_enabled | bool) | ternary([uye_deploy_group_rabbitmq], []))
-         + [uye_deploy_group_edge, uye_deploy_group_portainer] }}
+         + [uye_deploy_group_edge, uye_deploy_group_portainer]
+         + ((uye_deploy_uyepress_enabled | bool) | ternary([uye_deploy_group_uyepress], [])) }}
 
 # Resources come before manifests are validated and before targets.json lists a group.
 # Postgres is deferred to playbooks/postgres.yml (see uye_deploy_resource_deferred_owners).
@@ -119,6 +120,10 @@
 - name: Install RabbitMQ inputs when enabled
   ansible.builtin.include_tasks: rabbitmq.yml
   when: uye_deploy_rabbitmq_enabled | bool
+
+- name: Install uyepress server environment when enabled
+  ansible.builtin.include_tasks: uyepress.yml
+  when: uye_deploy_uyepress_enabled | bool
 
 - name: Validate installed Compose manifests
   ansible.builtin.command:

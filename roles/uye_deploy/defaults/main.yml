@@ -5,5 +5,6 @@ uye_deploy_observability_enabled: false
 uye_deploy_telemetry_enabled: false
 uye_deploy_mongodb_enabled: false
 uye_deploy_rabbitmq_enabled: false
+uye_deploy_uyepress_enabled: false
 uye_deploy_timer_enabled: false
 uye_deploy_edge_cert_email: "{{ caddy_acme_email | default('') }}"

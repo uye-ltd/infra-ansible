@@ -105,6 +105,8 @@ uye_deploy_observability_enabled: true
 uye_deploy_telemetry_enabled: true
 uye_deploy_mongodb_enabled: true
 uye_deploy_rabbitmq_enabled: true
+# First application group; install with playbooks/uyepress.yml (needs the Postgres tenant).
+uye_deploy_uyepress_enabled: true
 
 # storage
 storage_mounts:

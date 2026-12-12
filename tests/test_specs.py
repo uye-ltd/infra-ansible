@@ -38,6 +38,8 @@ EXPECTED = {
     'alloy-node.yml': ('alloy-node', 'infra-telemetry'),
     'mongo-backup.yml': ('mongo-backup', 'infra-mongodb'),
     'rabbitmq.yml': ('rabbitmq', 'infra-rabbitmq'),
+    'uyepress-server.yml': ('uyepress-server', 'uyepress'),
+    'uyepress-client.yml': ('uyepress-client', 'uyepress'),
 }
 TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy-node.yml'}
 # Host access is allowed only where the service cannot work without it, and only read-only.
@@ -46,7 +48,8 @@ ALLOWED_BINDS = {
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
 }
 NETWORK_MODE = {'edge.yml': 'host', 'alloy-node.yml': 'host', 'docker-proxy.yml': 'none'}
-CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
+CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
+           'uyepress-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
 PID_HOST = {'alloy-node.yml'}
 GIDS = {'uye_deploy_docker_gid': '988', 'uye_deploy_journal_gid': '101'}
 MONGO_IMAGE = 'ghcr.io/uye-ltd/mongodb@sha256:' + 'a' * 64
@@ -151,6 +154,39 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertEqual(service['hostname'], 'rabbitmq')
         self.assertEqual(service['container_name'], 'rabbitmq')
 
+    def test_uyepress_server_is_unpublished_and_client_publishes_loopback_only(self):
+        internal = {r['name']: r.get('internal') for r in yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+                    ['uye_deploy_networks']}
+        server_cfg = compose_config('uyepress', COMPOSE / 'uyepress-server.yml')
+        server = server_cfg['services']['uyepress-server']
+        self.assertNotIn('ports', server)
+        self.assertEqual(server['env_file'][0]['path'] if isinstance(server['env_file'][0], dict)
+                         else server['env_file'][0], '/etc/uye-deploy/secrets/uyepress.env')
+        self.assertTrue(server['read_only'])
+        self.assertEqual(server['cap_drop'], ['ALL'])
+        server_nets = {server_cfg['networks'][n]['name'] for n in server['networks']}
+        self.assertEqual(server_nets, {'uyepress-net', 'postgres-net', 'uyepress-egress'})
+        client_cfg = compose_config('uyepress', COMPOSE / 'uyepress-client.yml')
+        client = client_cfg['services']['uyepress-client']
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in client['ports']],
+                         [('127.0.0.1', '8012', 80)])
+        self.assertEqual(client['environment']['API_UPSTREAM'], 'http://uyepress-server:8010')
+        self.assertNotIn('APP_API_BASE_URL', client['environment'])
+        client_nets = {client_cfg['networks'][n]['name'] for n in client['networks']}
+        self.assertEqual(client_nets, {'uyepress-net', 'uyepress-public'})
+        # Shared link has no egress; each container has exactly one non-internal network,
+        # and the server never shares the network that carries the published port.
+        self.assertTrue(internal['uyepress-net'])
+        self.assertEqual([n for n in server_nets if not internal[n] and n != 'postgres-net'], ['uyepress-egress'])
+        self.assertEqual([n for n in client_nets if not internal[n]], ['uyepress-public'])
+        self.assertFalse(server_nets & {'uyepress-public'})
+
+    def test_uyepress_operator_env_cannot_override_managed_keys(self):
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        reserved = set(catalog['uye_deploy_uyepress_reserved_keys'])
+        self.assertLessEqual(set(catalog['uye_deploy_uyepress_managed_env']), reserved)
+        self.assertLessEqual({'UYEPRESS_AUTH__SESSION_SECRET', 'UYEPRESS_AUTH__ADMIN_PASSWORD_HASH'}, reserved)
+
 
 class TargetsTemplateTest(unittest.TestCase):
     def groups(self, **flags):
@@ -158,15 +194,18 @@ class TargetsTemplateTest(unittest.TestCase):
         order = ['postgres', 'observability', 'telemetry', 'mongodb', 'rabbitmq']
         active = [catalog[f'uye_deploy_group_{name}'] for name in order if flags.get(name)]
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
+        if flags.get('uyepress'):
+            active.append(catalog['uye_deploy_group_uyepress'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
-        targets = self.groups(postgres=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True)
+        targets = self.groups(postgres=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
+                              uyepress=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'infra-observability', 'infra-telemetry', 'infra-mongodb',
-                          'infra-rabbitmq', 'infra-edge', 'infra-portainer'])
+                          'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 7)
+            self.assertEqual(len(executor.allowlist()), 8)
         for group in targets['groups']:
             for item in group['images']:
                 self.assertEqual(set(item) - {'secrets'}, {'key', 'repo', 'project', 'service', 'manifest', 'health'})
@@ -180,6 +219,13 @@ class TargetsTemplateTest(unittest.TestCase):
         self.assertEqual(secrets['pg-backup'], {'POSTGRES_PASSWORD': '/etc/uye-deploy/secrets/postgres-superuser'})
         self.assertEqual(set(secrets['grafana']), {'GRAFANA_ADMIN_PASSWORD', 'GRAFANA_SECRET_KEY'})
         self.assertIsNone(secrets['prometheus'])
+
+    def test_uyepress_group_uses_deploy_workflow_in_service_order(self):
+        group = self.groups(postgres=True, uyepress=True)['groups'][-1]
+        self.assertEqual((group['name'], group['github_repo'], group['workflow']),
+                         ('uyepress', 'uye-ltd/uyepress', 'deploy.yml'))
+        self.assertEqual([(i['key'], i['service'], i['project']) for i in group['images']],
+                         [('server', 'uyepress-server', 'uyepress'), ('client', 'uyepress-client', 'uyepress')])
 
     def test_disabled_groups_are_absent_and_vault_is_gone(self):
         targets = self.groups()

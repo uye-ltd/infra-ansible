@@ -3,7 +3,7 @@
 # inventory (uye_deploy_timer_enabled, uye_deploy_<group>_enabled), so a rerun keeps the timer
 # running and every enabled group in targets.json. The role validates every installed
 # manifest with `docker compose config` before writing targets.json. First installs go
-# through postgres.yml, observability.yml, telemetry.yml, mongodb.yml and rabbitmq.yml.
+# through postgres.yml, observability.yml, telemetry.yml, mongodb.yml, rabbitmq.yml and uyepress.yml.
 - name: Install signed release executor
   hosts: servers
   become: true
