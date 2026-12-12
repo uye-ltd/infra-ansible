@@ -368,6 +368,26 @@ def reconcile(group, check=False):
     return {"sha": release, "digests": digests, "result": "ok"}
 
 
+def write_status(results, partial, known):
+    """Publish results. A --target run updates only its group and keeps the others' last results.
+
+    Status is observational: nothing reads it to authorize a release, so a stale or damaged
+    previous file is simply replaced.
+    """
+    now = int(time.time())
+    targets = {}
+    if partial:
+        try:
+            previous = read_json(STATUS).get("targets", {})
+            targets = {name: value for name, value in previous.items()
+                       if name in known and isinstance(value, dict)}
+        except (OSError, ValueError, AttributeError, DeployError):
+            targets = {}
+    for name, value in results.items():
+        targets[name] = {**value, "checked_at": now}
+    atomic_write(STATUS, json.dumps({"checked_at": now, "targets": targets}, sort_keys=True) + "\n", 0o644)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
@@ -383,6 +403,7 @@ def main():
     for path in (STATE, STATE / "rendered", STATUS.parent):
         trusted(path, True)
     groups = allowlist()
+    known = {group["name"] for group in groups}
     if args.target:
         groups = [item for item in groups if item["name"] == args.target]
         if not groups:
@@ -406,7 +427,7 @@ def main():
                 results[group["name"]] = reconcile(group, args.check)
         except Exception as exc:
             results[group["name"]] = {"result": "error", "reason": str(exc)}
-    atomic_write(STATUS, json.dumps({"checked_at": int(time.time()), "targets": results}, sort_keys=True) + "\n", 0o644)
+    write_status(results, partial=bool(args.target), known=known)
     print(json.dumps(results, sort_keys=True))
     return int(any(item["result"] == "error" for item in results.values()))
 
