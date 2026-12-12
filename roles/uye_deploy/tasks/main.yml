@@ -39,6 +39,8 @@
     owner: root
     group: "{{ (uye_deploy_postgres_enabled | bool) | ternary('uye-postgres-provision', 'root') }}"
     mode: "{{ (uye_deploy_postgres_enabled | bool) | ternary('0710', '0700') }}"
+  # In --check on a fresh host the group above is only simulated, so chgrp cannot succeed.
+  ignore_errors: "{{ ansible_check_mode }}"
 
 - name: Install executor code and root-owned helpers
   ansible.builtin.copy:

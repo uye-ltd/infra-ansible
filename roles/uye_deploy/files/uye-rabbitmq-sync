@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Ensure the RabbitMQ administrator and app users from root-owned snapshots. Never deletes users.
 
-Every change goes through `docker exec -i <rabbitmq> rabbitmqctl`. Passwords travel only on
-stdin (rabbitmqctl reads a password from stdin when the argument is omitted): never argv,
-never container environment. Messages on stderr are fixed text and never carry secrets.
+Users, tags and permissions are applied with `rabbitmqctl import_definitions <file>`. The
+definitions document carries only RabbitMQ SHA-256 password hashes, never plaintext; it is
+written into the container through `sh` on stdin as a 0600 file, imported and removed. The
+Erlang CLI runs with -noinput, so rabbitmqctl itself never reads stdin: `add_user` without a
+password argument waits forever. Every rabbitmqctl call runs under `timeout`, so a stuck CLI
+cannot pile up and exhaust the CLI distribution ports.
+Messages on stderr are fixed text and never carry secrets.
 """
+import base64
+import hashlib
+import hmac
 import json
 import re
 import subprocess
@@ -150,31 +157,54 @@ def container():
     return ids[0]
 
 
+def password_hash(name, password):
+    """RabbitMQ rabbit_password_hashing_sha256: base64(salt + sha256(salt + password)).
+
+    The 4-byte salt is derived from the user name and password, so an unchanged password gives
+    an unchanged hash and `--skip-if-unchanged` avoids rewriting users every cycle.
+    """
+    salt = hmac.new(password.encode(), name.encode(), hashlib.sha256).digest()[:4]
+    return base64.b64encode(salt + hashlib.sha256(salt + password.encode()).digest()).decode()
+
+
+def definitions(entries):
+    """entries: [(name, password, tags, vhost, configure, write, read)] -> definitions JSON."""
+    users, permissions, vhosts = [], [], []
+    for name, password, tags, vhost, configure, write, read in entries:
+        users.append({"name": name, "password_hash": password_hash(name, password),
+                      "hashing_algorithm": "rabbit_password_hashing_sha256", "tags": tags})
+        permissions.append({"user": name, "vhost": vhost, "configure": configure,
+                            "write": write, "read": read})
+        if vhost not in vhosts:
+            vhosts.append(vhost)
+    return json.dumps({"users": users, "vhosts": [{"name": v} for v in vhosts],
+                       "permissions": permissions})
+
+
 class Broker:
     def __init__(self, container_id):
         self.container_id = container_id
 
-    def ctl(self, *args, password=None):
+    def ctl(self, *args, stdin=None):
         command = args[0]
         try:
-            return docker(["exec", "-i", self.container_id, "rabbitmqctl", "-q", *args],
-                          None if password is None else password + "\n")
+            return docker(["exec", "-i", self.container_id, "timeout", "90", "rabbitmqctl", "-q", *args],
+                          stdin)
         except SyncError as exc:
             raise SyncError(f"rabbitmqctl {command} failed") from exc
 
-    def users(self):
+    def apply(self, document):
+        path = "/tmp/uye-definitions.json"
         try:
-            return {entry["user"] for entry in json.loads(self.ctl("list_users", "--formatter", "json"))}
-        except (ValueError, KeyError, TypeError) as exc:
-            raise SyncError("unexpected list_users output") from exc
-
-    def ensure(self, existing, name, password, tags, vhost, configure, write, read):
-        if name in existing:
-            self.ctl("change_password", name, password=password)
-        else:
-            self.ctl("add_user", name, password=password)
-        self.ctl("set_user_tags", name, *tags)
-        self.ctl("set_permissions", "-p", vhost, name, configure, write, read)
+            docker(["exec", "-i", self.container_id, "sh", "-c", f"umask 077; cat > {path}"], document)
+            self.ctl("import_definitions", path, "--format", "json", "--skip-if-unchanged")
+        except SyncError as exc:
+            raise SyncError("rabbitmqctl import_definitions failed") from exc
+        finally:
+            try:
+                docker(["exec", self.container_id, "rm", "-f", path])
+            except SyncError:
+                pass
 
 
 def main():
@@ -183,11 +213,11 @@ def main():
     ready, skipped = plan(descriptors, read_env(USERS_ENV) if descriptors else {}, admin_user)
     broker = Broker(container())
     broker.ctl("await_startup")
-    existing = broker.users()
-    broker.ensure(existing, admin_user, admin_password, ["administrator"], "/", ".*", ".*", ".*")
-    for item, password in ready:
-        broker.ensure(existing, item["name"], password, item["tags"], item["vhost"],
-                      item["configure"], item["write"], item["read"])
+    entries = [(admin_user, admin_password, ["administrator"], "/", ".*", ".*", ".*")]
+    entries += [(item["name"], password, item["tags"], item["vhost"],
+                 item["configure"], item["write"], item["read"]) for item, password in ready]
+    broker.apply(definitions(entries))
+    for item, _ in ready:
         print(f"synced: {item['name']} on {item['vhost']}")
     if skipped:
         raise SyncError("no password for: " + ", ".join(skipped))

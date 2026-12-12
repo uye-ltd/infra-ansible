@@ -158,32 +158,48 @@ class RabbitBrokerTest(TempFiles):
                 rabbit.main()
         return calls
 
-    def test_passwords_only_on_stdin_and_never_in_environment(self):
+    def test_plaintext_passwords_never_leave_the_helper(self):
         calls = self.run_main(existing=['admin'])
         for argv, kwargs in calls:
-            self.assertNotIn(PASSWORD, ' '.join(argv))
-            self.assertNotIn(OTHER, ' '.join(argv))
+            for secret in (PASSWORD, OTHER):
+                self.assertNotIn(secret, ' '.join(argv))
+                self.assertNotIn(secret, kwargs.get('input') or '')
             self.assertNotIn('-e', argv)
             self.assertEqual(kwargs['env'], rabbit.ENV)
-        stdin = {tuple(argv[6:]): kwargs['input'] for argv, kwargs in calls if kwargs.get('input')}
-        self.assertEqual(stdin, {('change_password', 'admin'): PASSWORD + '\n',
-                                 ('add_user', 'go-worker'): OTHER + '\n'})
+        documents = [json.loads(kwargs['input']) for argv, kwargs in calls if kwargs.get('input')]
+        self.assertEqual(len(documents), 1)
+        users = {u['name']: u for u in documents[0]['users']}
+        self.assertEqual(users['admin']['password_hash'], rabbit.password_hash('admin', PASSWORD))
+        self.assertEqual(users['go-worker']['password_hash'], rabbit.password_hash('go-worker', OTHER))
+        self.assertEqual({u['hashing_algorithm'] for u in users.values()}, {'rabbit_password_hashing_sha256'})
 
-    def test_commands_ensure_admin_then_users(self):
+    def test_password_hash_is_rabbitmq_sha256_and_stable(self):
+        import base64
+        import hashlib
+        raw = base64.b64decode(rabbit.password_hash('go-worker', OTHER))
+        self.assertEqual(raw[4:], hashlib.sha256(raw[:4] + OTHER.encode()).digest())
+        self.assertEqual(rabbit.password_hash('go-worker', OTHER), rabbit.password_hash('go-worker', OTHER))
+        self.assertNotEqual(rabbit.password_hash('go-worker', OTHER), rabbit.password_hash('other', OTHER))
+
+    def test_commands_write_import_and_remove_definitions(self):
         calls = self.run_main(existing=[])
-        commands = [argv[3:] for argv, _ in calls if argv[1] == 'exec']
-        self.assertTrue(all(argv[:2] == ['cid', 'rabbitmqctl'] for argv in commands))
-        self.assertEqual([argv[3:] for argv in commands], [
-            ['await_startup'],
-            ['list_users', '--formatter', 'json'],
-            ['add_user', 'admin'],
-            ['set_user_tags', 'admin', 'administrator'],
-            ['set_permissions', '-p', '/', 'admin', '.*', '.*', '.*'],
-            ['add_user', 'go-worker'],
-            ['set_user_tags', 'go-worker'],
-            ['set_permissions', '-p', '/', 'go-worker', '^(tasks|tasks\\.dlq)$',
-             '^(tasks|tasks\\.dlx|tasks\\.dlq)$', '^(tasks|tasks\\.dlq)$'],
+        execs = [argv[2:] for argv, _ in calls if argv[1] == 'exec']
+        path = '/tmp/uye-definitions.json'
+        self.assertEqual(execs, [
+            ['-i', 'cid', 'timeout', '90', 'rabbitmqctl', '-q', 'await_startup'],
+            ['-i', 'cid', 'sh', '-c', f'umask 077; cat > {path}'],
+            ['-i', 'cid', 'timeout', '90', 'rabbitmqctl', '-q', 'import_definitions', path,
+             '--format', 'json', '--skip-if-unchanged'],
+            ['cid', 'rm', '-f', path],
         ])
+        document = json.loads(next(kwargs['input'] for argv, kwargs in calls if kwargs.get('input')))
+        self.assertEqual(document['permissions'], [
+            {'user': 'admin', 'vhost': '/', 'configure': '.*', 'write': '.*', 'read': '.*'},
+            {'user': 'go-worker', 'vhost': '/', 'configure': '^(tasks|tasks\\.dlq)$',
+             'write': '^(tasks|tasks\\.dlx|tasks\\.dlq)$', 'read': '^(tasks|tasks\\.dlq)$'},
+        ])
+        self.assertEqual({u['name']: u['tags'] for u in document['users']},
+                         {'admin': ['administrator'], 'go-worker': []})
         ps = calls[0][0]
         self.assertIn('label=com.docker.compose.project=infra-rabbitmq', ps)
         self.assertIn('label=com.docker.compose.service=rabbitmq', ps)

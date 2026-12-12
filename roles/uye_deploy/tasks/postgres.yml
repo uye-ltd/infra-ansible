@@ -14,13 +14,6 @@
     system: true
     create_home: false
 
-- name: Allow the tenant job to traverse the secret directory
-  ansible.builtin.file:
-    path: /etc/uye-deploy/secrets
-    owner: root
-    group: uye-postgres-provision
-    mode: '0710'
-
 - name: Install PostgreSQL package repository key
   ansible.builtin.get_url:
     url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -117,21 +110,25 @@
   loop_control:
     loop_var: uye_deploy_tenant_file
 
+# In --check on a host without the secret file it is only simulated; skip reading it.
 - name: Read tenant secret file for Compose superuser secret
   ansible.builtin.slurp:
     src: /etc/uye-deploy/secrets/postgres-tenants.env
   register: uye_deploy_pg_env
   no_log: true
+  when: not (ansible_check_mode and not uye_deploy_pg_secret.stat.exists)
 
 - name: Extract superuser password without shell sourcing
   ansible.builtin.set_fact:
     uye_deploy_pg_superuser: "{{ (uye_deploy_pg_env.content | b64decode | regex_findall('(?m)^POSTGRES_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}"
   no_log: true
+  when: not (ansible_check_mode and not uye_deploy_pg_secret.stat.exists)
 
 - name: Require a valid superuser password
   ansible.builtin.assert:
     that: uye_deploy_pg_superuser | length == 64
   no_log: true
+  when: not (ansible_check_mode and not uye_deploy_pg_secret.stat.exists)
 
 - name: Install Compose superuser secret
   ansible.builtin.copy:
@@ -141,3 +138,4 @@
     group: root
     mode: '0600'
   no_log: true
+  when: not (ansible_check_mode and not uye_deploy_pg_secret.stat.exists)

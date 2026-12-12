@@ -14,6 +14,11 @@ services:
       # password from the secret file, so it never appears in the container environment.
       MONGO_INITDB_ROOT_USERNAME: {{ uye_deploy_mongodb_root_user }}
       MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongo_root_password
+      # MongoDB 8 refuses to start on kernels it treats as 6.19-7.0.13 (SERVER-121912); Ubuntu's
+      # 7.0.0-NN version string is always treated so (SERVER-136848). Giving rseq to glibc makes
+      # tcmalloc use per-thread caches, which the startup check accepts. Remove once mongod
+      # starts without it on the server kernel.
+      GLIBC_TUNABLES: glibc.pthread.rseq=1
     secrets:
       - source: mongo_root_password
         target: mongo_root_password
