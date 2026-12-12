@@ -44,36 +44,6 @@
           "health": "healthy"
         }
       ]
-    },
-    {
-      "name": "infra-runner",
-      "github_repo": "uye-ltd/infra-runner",
-      "workflow": "deploy.yml",
-      "images": [
-        {
-          "key": "runner",
-          "repo": "ghcr.io/uye-ltd/infra-runner",
-          "local_tag": "ghcr.io/uye-ltd/infra-runner:verified"
-        },
-        {
-          "key": "controller",
-          "repo": "ghcr.io/uye-ltd/infra-runner-controller",
-          "local_tag": "ghcr.io/uye-ltd/infra-runner-controller:verified",
-          "project": "infra-runner",
-          "service": "controller",
-          "manifest": "/etc/uye-deploy/compose/controller.yml",
-          "health": "healthy"
-        },
-        {
-          "key": "poller",
-          "repo": "ghcr.io/uye-ltd/uye-deployer",
-          "local_tag": "ghcr.io/uye-ltd/uye-deployer:verified",
-          "project": "infra-runner",
-          "service": "deployer",
-          "manifest": "/etc/uye-deploy/compose/poller.yml",
-          "health": "healthy"
-        }
-      ]
     }{% if uye_deploy_postgres_enabled | bool %},
     {
       "name": "infra-postgres",

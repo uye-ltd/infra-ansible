@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root-owned release reconciler. The poller has no command channel to it."""
+"""Root-owned release reconciler. It has no remote command channel."""
 import argparse
 import fcntl
 import json
@@ -309,9 +309,6 @@ def reconcile(group, check=False):
             vault_sync()
         elif group["name"] == "infra-postgres":
             postgres_provision()
-        for item in group["images"]:
-            if "local_tag" in item:
-                run(["docker", "tag", f"{item['repo']}@{digests[item['key']]}", item["local_tag"]])
     except DeployError as exc:
         rollback_failed = False
         for item, rollback in reversed(applied):

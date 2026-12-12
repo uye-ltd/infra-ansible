@@ -101,16 +101,12 @@ git_repos:
     version: main
     user: rwrotson
 
-# runner
-runner_github_org: uye-ltd
-runner_github_repo: infra-runner
-runner_runtime: kata
-runner_github_token: >-
-  {{ lookup('env', 'RUNNER_GITHUB_TOKEN')
-     or (lookup('ansible.builtin.file', inventory_dir + '/../.env', errors='ignore')
-         | default('', true)
-         | regex_findall('(?m)^RUNNER_GITHUB_TOKEN=(.+)$')
-         | join('')) }}
+# uye_deploy (signed release executor)
+uye_deploy_github_org: uye-ltd
+# Keep the timer running and infra-postgres in targets.json on uye-deploy.yml
+# reruns. playbooks/postgres.yml overrides the timer to stopped during install.
+uye_deploy_timer_enabled: true
+uye_deploy_postgres_enabled: true
 
 # storage
 storage_mounts:
