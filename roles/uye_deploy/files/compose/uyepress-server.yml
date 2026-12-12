@@ -1,0 +1,39 @@
+services:
+  uyepress-server:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Built by playbooks/uyepress.yml: DSNs, session secret, admin hash and app tokens.
+    env_file: /etc/uye-deploy/secrets/uyepress.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    volumes: [uyepress-data:/data]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/live', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # Not published. uyepress-net reaches the client only (internal); postgres-net reaches
+    # Postgres as postgres:5432; uyepress-egress carries outbound API calls.
+    networks: [uyepress, postgres, egress]
+volumes:
+  uyepress-data:
+    external: true
+    name: uyepress_data
+networks:
+  uyepress:
+    external: true
+    name: uyepress-net
+  postgres:
+    external: true
+    name: postgres-net
+  egress:
+    external: true
+    name: uyepress-egress

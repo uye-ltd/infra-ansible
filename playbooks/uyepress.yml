@@ -1,0 +1,51 @@
+---
+# Install or update uyepress: volume and networks, the server environment
+# (/etc/uye-deploy/secrets/uyepress.env, built by roles/uye_deploy/tasks/uyepress.yml), then the
+# signed release and a health-checked result. Requires the uyepress Postgres tenant: merge
+# infra-postgres postgres/tenants/uyepress.conf and run postgres.yml first.
+#
+# Operator inputs (only needed when setting or changing a value; omitted values are kept):
+#   -e uyepress_admin_password_hash='$argon2id$...'
+#   -e @/path/outside/repo/uyepress-app-env.yml   # uyepress_app_env: {UYEPRESS_TELEGRAM__BOT_TOKEN: ...}
+# Later runs of uye-deploy.yml keep the group enabled through inventory (uye_deploy_uyepress_enabled).
+- name: Install trusted uyepress release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_postgres_enabled: true
+    uye_deploy_uyepress_enabled: true
+  roles:
+    - uye_deploy
+  tasks:
+    - name: Read uyepress server environment
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/secrets/uyepress.env
+      register: uyepress_env_raw
+      when: not ansible_check_mode
+      no_log: true
+
+    - name: Require an admin password hash before the first release
+      ansible.builtin.assert:
+        that: >-
+          uyepress_env_raw.content | b64decode
+          | regex_findall('(?m)^UYEPRESS_AUTH__ADMIN_PASSWORD_HASH=.+$') | length == 1
+        fail_msg: pass -e uyepress_admin_password_hash='$argon2id$...' on the first run
+        success_msg: admin password hash present
+      when: not ansible_check_mode
+      no_log: true
+
+    # Postgres reconciles first and provisions tenants on every cycle, so this creates the
+    # uyepress database and roles before the server runs its migrations.
+    - name: Provision the uyepress Postgres tenant through the signed Postgres release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-postgres
+
+    - name: Apply signed uyepress release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: uyepress

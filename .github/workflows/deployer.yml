@@ -21,11 +21,11 @@ jobs:
       - run: pip install -r requirements.txt
       - run: ansible-galaxy collection install -r requirements.yml
       - run: >-
-          for playbook in uye-deploy runner-decommission vault-retire postgres observability telemetry mongodb rabbitmq;
+          for playbook in uye-deploy runner-decommission vault-retire postgres observability telemetry mongodb rabbitmq uyepress;
           do ansible-playbook --syntax-check "playbooks/$playbook.yml" || exit 1; done
       - run: >-
           ansible-lint playbooks/uye-deploy.yml playbooks/runner-decommission.yml playbooks/vault-retire.yml
           playbooks/postgres.yml playbooks/observability.yml playbooks/telemetry.yml playbooks/mongodb.yml
-          playbooks/rabbitmq.yml roles/uye_deploy
+          playbooks/rabbitmq.yml playbooks/uyepress.yml roles/uye_deploy
       - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - run: UYE_RUN_DOCKER_INTEGRATION=1 python3 tests/test_integration_executor.py -v

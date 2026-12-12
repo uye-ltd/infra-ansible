@@ -95,6 +95,18 @@ uye_deploy_group_portainer:
     - {key: portainer, repo: ghcr.io/uye-ltd/portainer, project: infra-portainer, service: portainer,
        manifest: portainer.yml, health: healthy}
 
+# First application group. It reconciles after infra-postgres (tenant provision) and infra-edge.
+# The server deploys before the client, so the client's upstream exists when it starts.
+uye_deploy_group_uyepress:
+  name: uyepress
+  github_repo: uye-ltd/uyepress
+  workflow: deploy.yml
+  images:
+    - {key: server, repo: ghcr.io/uye-ltd/uyepress-server, project: uyepress, service: uyepress-server,
+       manifest: uyepress-server.yml, health: healthy}
+    - {key: client, repo: ghcr.io/uye-ltd/uyepress-client, project: uyepress, service: uyepress-client,
+       manifest: uyepress-client.yml, health: healthy}
+
 # Single source of truth for every external Docker volume and network a manifest uses
 # (tests/test_resources.py keeps it equal to the manifests). Names keep what Compose used to
 # create, so existing data is reused. `owner` is the release group name and becomes the
@@ -119,6 +131,7 @@ uye_deploy_volumes:
   - {name: infra-rabbitmq_rabbitmq-data, owner: infra-rabbitmq}
   - {name: infra-edge_certbot_certs, owner: infra-edge, create: false}
   - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
+  - {name: uyepress_data, owner: uyepress}
 
 uye_deploy_networks:
   - {name: postgres-net, owner: infra-postgres, internal: false}
@@ -128,6 +141,12 @@ uye_deploy_networks:
   - {name: mongo-net, owner: infra-mongodb, internal: false}
   - {name: rabbitmq-net, owner: infra-rabbitmq, internal: false}
   - {name: portainer-net, owner: infra-portainer, subnet: 172.21.0.0/24, internal: false, create: false}
+  # uyepress: client<->server only (no egress); the client's published port needs a non-internal
+  # network (Docker does not publish ports of containers attached only to internal networks);
+  # the server's outbound calls (Telegram, Spotify, deadwax sources) use their own network.
+  - {name: uyepress-net, owner: uyepress, internal: true}
+  - {name: uyepress-public, owner: uyepress, internal: false}
+  - {name: uyepress-egress, owner: uyepress, internal: false}
 
 # Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
 # creates its resources only after the signed release pair verifies, via
@@ -140,4 +159,26 @@ uye_deploy_resource_owner_enabled:
   infra-rabbitmq: "{{ uye_deploy_rabbitmq_enabled | bool }}"
   infra-edge: true
   infra-portainer: true
+  uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
 uye_deploy_resource_deferred_owners: [infra-postgres]
+
+# uyepress server environment (tasks/uyepress.yml). Managed values are rewritten every run;
+# the tenant passwords come from /etc/uye-deploy/secrets/postgres-tenants.env on the host.
+uye_deploy_uyepress_env_path: /etc/uye-deploy/secrets/uyepress.env
+uye_deploy_uyepress_managed_env:
+  UYEPRESS_ENVIRONMENT: production
+  UYEPRESS_DATABASE__URL: "postgresql+asyncpg://uyepress_app:{{ uye_deploy_uyepress_app_password }}@postgres:5432/uyepress"
+  UYEPRESS_DATABASE__MIGRATION_URL: "postgresql+psycopg://uyepress_owner:{{ uye_deploy_uyepress_owner_password }}@postgres:5432/uyepress"
+  UYEPRESS_PUBLIC_BASE_URL: https://press.uye.rocks
+  UYEPRESS_ALLOWED_HOSTS: '["press.uye.rocks","uyepress-server","localhost","127.0.0.1"]'
+  UYEPRESS_DATA_DIR: /data
+# Keys the operator's uyepress_app_env may not set.
+uye_deploy_uyepress_reserved_keys:
+  - UYEPRESS_ENVIRONMENT
+  - UYEPRESS_DATABASE__URL
+  - UYEPRESS_DATABASE__MIGRATION_URL
+  - UYEPRESS_PUBLIC_BASE_URL
+  - UYEPRESS_ALLOWED_HOSTS
+  - UYEPRESS_DATA_DIR
+  - UYEPRESS_AUTH__SESSION_SECRET
+  - UYEPRESS_AUTH__ADMIN_PASSWORD_HASH

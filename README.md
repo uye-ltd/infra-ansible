@@ -16,7 +16,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge and infra-portainer |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress application |
 
 ## Quick start
 
@@ -243,6 +243,10 @@ ansible-playbook -i inventory/hosts.yml playbooks/telemetry.yml
 ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml
 ansible-playbook -i inventory/hosts.yml playbooks/rabbitmq.yml
 
+# uyepress (first application service; see "uyepress" below for inputs and order)
+ansible-playbook -i inventory/hosts.yml playbooks/uyepress.yml \
+  -e uyepress_admin_password_hash='$argon2id$...' -e @../uyepress-app-env.yml
+
 # Run everything at once (requires secrets/wireguard.yml)
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml
 ```
@@ -268,6 +272,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | infra-rabbitmq | `uye_deploy_rabbitmq_enabled` | rabbitmq | `uye-rabbitmq-sync` |
 | infra-edge | always | nginx | none |
 | infra-portainer | always | portainer | none |
+| uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
 
 User sync hooks run after the release is accepted. A failure marks the group
 `error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
@@ -283,7 +288,8 @@ verifies. Telemetry manifests are rendered from templates with the host's
 `docker` and `systemd-journal` GIDs.
 
 **First install order:** `uye-deploy.yml`, then `postgres.yml`, `observability.yml`,
-`telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`. Each
+`telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
+`uyepress.yml` (needs the uyepress Postgres tenant). Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 
@@ -300,6 +306,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
 | `rabbitmq-users.env` | `RABBITMQ_USER_<NAME>` per `infra-rabbitmq/rabbitmq/users/<name>.user` |
 | `edge.env` | rendered from inventory |
+| `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 
 User specs are copied as root-owned snapshots from the control machine's sibling checkouts
 (`../infra-mongodb/mongodb/users/*.json` to `/etc/uye-deploy/mongodb/users/`,
@@ -318,6 +325,34 @@ To upgrade mongod to the accepted digest:
 ```bash
 ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade=true
 ```
+
+### uyepress
+
+Compose project `uyepress`, reconciled after infra-postgres and infra-edge. Networks:
+`uyepress-net` (internal: client to server only), `uyepress-public` (client only; carries
+`127.0.0.1:8012`, since Docker does not publish ports of containers attached only to internal
+networks) and `uyepress-egress` (server only; outbound Telegram, Spotify and deadwax calls).
+The server also joins `postgres-net` and is never published. Volume `uyepress_data` is `/data`.
+
+`/etc/uye-deploy/secrets/uyepress.env` (root, 0600) is built on the server by
+`roles/uye_deploy/tasks/uyepress.yml` on every role run with the group enabled:
+
+- DSNs, `UYEPRESS_ENVIRONMENT`, `UYEPRESS_PUBLIC_BASE_URL`, `UYEPRESS_ALLOWED_HOSTS` and
+  `UYEPRESS_DATA_DIR` are rewritten every run; the DSN passwords come from
+  `TENANT_UYEPRESS_{OWNER,APP}_PASSWORD` in `postgres-tenants.env` and never leave the server.
+- `UYEPRESS_AUTH__SESSION_SECRET` is generated once and never rotated.
+- `UYEPRESS_AUTH__ADMIN_PASSWORD_HASH` (argon2id) is written from
+  `-e uyepress_admin_password_hash=...` when given; required before the first release.
+- App secrets come from `-e @file` holding `uyepress_app_env: {UYEPRESS_TELEGRAM__BOT_TOKEN: ...,
+  UYEPRESS_SPOTIFY__CLIENT_SECRET: ...}`; each given key is written, others are kept. Keep the
+  file outside the repository. Delete a key by editing the file on the server.
+
+When the file changes and the server is already deployed, the role recreates the server with
+the executor's rendered manifest (same signed digest) under the executor lock.
+
+Order: merge `infra-postgres/postgres/tenants/uyepress.conf` and run `postgres.yml`, then
+`uyepress.yml` (it reruns the Postgres release so the tenant is provisioned, then applies
+uyepress and requires `ok`). infra-edge proxies `press.uye.rocks` to `127.0.0.1:8012`.
 
 ### Retiring Vault (one-off)
 
@@ -476,11 +511,18 @@ ansible-playbook -i inventory/hosts.yml playbooks/edge-prepare.yml
 ```
 
 This clones `infra-edge` to `/home/ghrunner/infra-edge`, writes a private Certbot
-credential using the same Cloudflare DNS token as Caddy, issues the four-domain
-certificate via DNS-01 and schedules a daily renewal cron. The signed NGINX
+credential using the same Cloudflare DNS token as Caddy, issues the `edge-sites`
+certificate (domain list in infra-edge `docker-compose.yml`) via DNS-01 and schedules a daily renewal cron. The signed NGINX
 image itself is deployed by the `uye_deploy` executor
 (`/etc/uye-deploy/compose/edge.yml`). While `/etc/infra-edge-active` exists,
 `site.yml` and `caddy.yml` do not restart Caddy.
+
+Adding a domain to infra-edge: put its `APP_<SITE>_*` variables in both `edge.env.j2`
+templates and apply them with `uye-deploy.yml` **before** the infra-edge change reaches `main`
+(the executor deploys the new edge image within a minute and nginx refuses every site when a
+site template variable is missing). Then rerun `edge-prepare.yml`: it pulls `main` and the
+changed `-d` list makes Certbot expand the `edge-sites` certificate; reload with
+`docker kill --signal HUP uye-edge`.
 
 Verify HTTPS routing from VPN and a non-VPN client after edge changes; the nginx
 container healthcheck alone does not prove that every backend answers.
