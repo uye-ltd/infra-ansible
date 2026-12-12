@@ -21,8 +21,11 @@
     wg_server_address: "10.0.0.1"
     wg_client_allowed_ips: "10.0.0.0/24,192.168.1.0/24"
     wg_peers:
+      # dns: false — omit DNS= so the client keeps its own resolver (e.g. Happ);
+      # macOS gets split DNS for uye.rocks via /etc/resolver/uye.rocks instead.
       - name: macbook
         address: "10.0.0.2/32"
+        dns: false
       - name: android
         address: "10.0.0.3/32"
 
@@ -105,6 +108,7 @@
         peer_address: "{{ item.address }}"
         peer_private_key: "{{ wg_peers_keys[item.name].private_key }}"
         peer_psk: "{{ wg_peers_keys[item.name].psk }}"
+        peer_dns: "{{ item.dns | default(true) }}"
       when: _secrets_stat.stat.exists or not ansible_check_mode
 
     - name: Summary
@@ -117,4 +121,5 @@
           - "  1. Forward UDP 51820 on your router to 192.168.1.15"
           - "  2. ansible-playbook -i inventory/hosts.yml playbooks/wireguard.yml"
           - "  3. Import secrets/clients/macbook.conf into WireGuard app"
+          - "     and run: echo 'nameserver {{ wg_server_address }}' | sudo tee /etc/resolver/uye.rocks"
           - "  4. For Android: qrencode -t ansiutf8 < secrets/clients/android.conf"

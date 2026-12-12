@@ -1,7 +1,9 @@
 [Interface]
 PrivateKey = {{ peer_private_key }}
 Address = {{ peer_address }}
+{% if peer_dns | bool %}
 DNS = {{ wg_server_address }}
+{% endif %}
 
 [Peer]
 PublicKey = {{ wireguard_server_public_key }}
