@@ -95,25 +95,49 @@ uye_deploy_group_portainer:
     - {key: portainer, repo: ghcr.io/uye-ltd/portainer, project: infra-portainer, service: portainer,
        manifest: portainer.yml, health: healthy}
 
-# Host volumes and networks keep the names Compose used to create, so existing data is reused.
-uye_deploy_observability_volumes:
-  - infra-observability_prometheus-data
-  - infra-observability_loki-data
-  - infra-observability_tempo-data
-  - infra-observability_grafana-data
-uye_deploy_observability_networks:
-  - {name: observability-net, subnet: 172.21.0.0/26, internal: false}
-  - {name: observability-ingest, subnet: 172.21.0.64/26, internal: true}
-uye_deploy_telemetry_volumes:
-  - infra-telemetry_docker-proxy
-  - infra-telemetry_alloy-node-data
-  - infra-telemetry_alloy-gateway-data
-uye_deploy_telemetry_networks:
-  - {name: telemetry-net, subnet: 172.21.1.0/24, internal: true}
-uye_deploy_mongodb_volumes:
-  - infra-mongodb_mongo-data
-  - infra-mongodb_mongo-configdb
-  - infra-mongodb_mongo-backups
-  - infra-mongodb-keyfile
-uye_deploy_rabbitmq_volumes:
-  - infra-rabbitmq_rabbitmq-data
+# Single source of truth for every external Docker volume and network a manifest uses
+# (tests/test_resources.py keeps it equal to the manifests). Names keep what Compose used to
+# create, so existing data is reused. `owner` is the release group name and becomes the
+# uye.owner label. `create: false` means the resource must already exist (it holds data
+# created outside this role): resources.yml asserts it exists instead of creating it, so a
+# typo cannot silently produce an empty volume. Networks: `internal` and `subnet` are
+# asserted against existing networks when declared.
+uye_deploy_volumes:
+  - {name: infra-postgres_postgres-data, owner: infra-postgres}
+  - {name: infra-postgres_postgres-backups, owner: infra-postgres}
+  - {name: infra-observability_prometheus-data, owner: infra-observability}
+  - {name: infra-observability_loki-data, owner: infra-observability}
+  - {name: infra-observability_tempo-data, owner: infra-observability}
+  - {name: infra-observability_grafana-data, owner: infra-observability}
+  - {name: infra-telemetry_docker-proxy, owner: infra-telemetry}
+  - {name: infra-telemetry_alloy-node-data, owner: infra-telemetry}
+  - {name: infra-telemetry_alloy-gateway-data, owner: infra-telemetry}
+  - {name: infra-mongodb_mongo-data, owner: infra-mongodb}
+  - {name: infra-mongodb_mongo-configdb, owner: infra-mongodb}
+  - {name: infra-mongodb_mongo-backups, owner: infra-mongodb}
+  - {name: infra-mongodb-keyfile, owner: infra-mongodb}
+  - {name: infra-rabbitmq_rabbitmq-data, owner: infra-rabbitmq}
+  - {name: infra-edge_certbot_certs, owner: infra-edge, create: false}
+  - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
+
+uye_deploy_networks:
+  - {name: postgres-net, owner: infra-postgres, internal: false}
+  - {name: observability-net, owner: infra-observability, subnet: 172.21.0.0/26, internal: false}
+  - {name: observability-ingest, owner: infra-observability, subnet: 172.21.0.64/26, internal: true}
+  - {name: telemetry-net, owner: infra-telemetry, subnet: 172.21.1.0/24, internal: true}
+  - {name: mongo-net, owner: infra-mongodb, internal: false}
+  - {name: rabbitmq-net, owner: infra-rabbitmq, internal: false}
+  - {name: portainer-net, owner: infra-portainer, create: false}
+
+# Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
+# creates its resources only after the signed release pair verifies, via
+# uye_deploy_resource_owners. Edge and portainer are always enabled.
+uye_deploy_resource_owner_enabled:
+  infra-postgres: "{{ uye_deploy_postgres_enabled | bool }}"
+  infra-observability: "{{ uye_deploy_observability_enabled | bool }}"
+  infra-telemetry: "{{ uye_deploy_telemetry_enabled | bool }}"
+  infra-mongodb: "{{ uye_deploy_mongodb_enabled | bool }}"
+  infra-rabbitmq: "{{ uye_deploy_rabbitmq_enabled | bool }}"
+  infra-edge: true
+  infra-portainer: true
+uye_deploy_resource_deferred_owners: [infra-postgres]

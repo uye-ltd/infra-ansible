@@ -1,53 +1,104 @@
 ---
-# Create external Docker volumes and networks with the names Compose used to create, so
-# existing data is reused. Inputs: uye_deploy_resource_volumes (names) and
-# uye_deploy_resource_networks ({name, subnet?, internal}).
+# Create or verify the external Docker volumes and networks declared in
+# uye_deploy_volumes / uye_deploy_networks. Selection: uye_deploy_resource_owners when set,
+# otherwise every enabled owner except the deferred ones. Resources with `create: false`
+# must already exist. Docker cannot relabel, so existing unlabelled resources are only reported.
+- name: Select resources to manage
+  ansible.builtin.set_fact:
+    uye_deploy_res_owners: >-
+      {{ uye_deploy_resource_owners
+         | default(uye_deploy_resource_owner_enabled | dict2items | selectattr('value') | map(attribute='key')
+                   | difference(uye_deploy_resource_deferred_owners) | list) }}
+
 - name: Inspect release volumes
   ansible.builtin.command:
-    argv: [docker, volume, inspect, "{{ item }}"]
-  loop: "{{ uye_deploy_resource_volumes | default([]) }}"
+    argv: [docker, volume, inspect, "{{ item.name }}"]
+  loop: "{{ uye_deploy_volumes | selectattr('owner', 'in', uye_deploy_res_owners) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
   register: uye_deploy_volume_probe
   changed_when: false
   failed_when: false
   check_mode: false
 
-- name: Create missing release volumes
-  ansible.builtin.command:
-    argv: [docker, volume, create, "{{ item.item }}"]
+- name: Require pre-existing volumes
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: "volume {{ item.item.name }} must already exist (create: false); check the name or create it deliberately"
   loop: "{{ uye_deploy_volume_probe.results }}"
   loop_control:
-    label: "{{ item.item }}"
-  when: item.rc != 0
+    label: "{{ item.item.name }}"
+  when: item.item.create | default(true) is false
+
+- name: Create missing release volumes
+  ansible.builtin.command:
+    argv: [docker, volume, create, --label, "uye.owner={{ item.item.owner }}",
+           --label, uye.managed-by=infra-ansible, "{{ item.item.name }}"]
+  loop: "{{ uye_deploy_volume_probe.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc != 0 and (item.item.create | default(true))
   changed_when: true
+
+- name: Report existing volumes without an owner label
+  ansible.builtin.debug:
+    msg: "volume {{ item.item.name }} has no uye.owner label (Docker cannot relabel; left as is)"
+  loop: "{{ uye_deploy_volume_probe.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc == 0 and ((item.stdout | from_json | first).Labels | default({}, true))['uye.owner'] is not defined
 
 - name: Inspect release networks
   ansible.builtin.command:
     argv: [docker, network, inspect, "{{ item.name }}"]
-  loop: "{{ uye_deploy_resource_networks | default([]) }}"
+  loop: "{{ uye_deploy_networks | selectattr('owner', 'in', uye_deploy_res_owners) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
   register: uye_deploy_network_probe
   changed_when: false
   failed_when: false
   check_mode: false
 
+- name: Require pre-existing networks
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: "network {{ item.item.name }} must already exist (create: false); check the name or create it deliberately"
+  loop: "{{ uye_deploy_network_probe.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.item.create | default(true) is false
+
 - name: Create missing release networks
   ansible.builtin.command:
     argv: >-
-      {{ ['docker', 'network', 'create', '--driver', 'bridge']
+      {{ ['docker', 'network', 'create', '--driver', 'bridge',
+          '--label', 'uye.owner=' ~ item.item.owner, '--label', 'uye.managed-by=infra-ansible']
          + (['--internal'] if item.item.internal | default(false) else [])
          + (['--subnet', item.item.subnet] if item.item.subnet is defined else [])
          + [item.item.name] }}
   loop: "{{ uye_deploy_network_probe.results }}"
   loop_control:
     label: "{{ item.item.name }}"
-  when: item.rc != 0
+  when: item.rc != 0 and (item.item.create | default(true))
   changed_when: true
 
 - name: Require existing networks to keep their isolation
   ansible.builtin.assert:
     that:
-      - (item.stdout | from_json | first).Internal == (item.item.internal | default(false))
-    fail_msg: "{{ item.item.name }} exists with a different internal flag; recreate it deliberately"
+      - item.item.internal is not defined or (item.stdout | from_json | first).Internal == item.item.internal
+      - >-
+        item.item.subnet is not defined or
+        item.item.subnet in ((item.stdout | from_json | first).IPAM.Config | default([], true) | map(attribute='Subnet') | list)
+    fail_msg: "{{ item.item.name }} exists with a different internal flag or subnet than declared; recreate it deliberately"
   loop: "{{ uye_deploy_network_probe.results }}"
   loop_control:
     label: "{{ item.item.name }}"
   when: item.rc == 0
+
+- name: Report existing networks without an owner label
+  ansible.builtin.debug:
+    msg: "network {{ item.item.name }} has no uye.owner label (Docker cannot relabel; left as is)"
+  loop: "{{ uye_deploy_network_probe.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc == 0 and ((item.stdout | from_json | first).Labels | default({}, true))['uye.owner'] is not defined

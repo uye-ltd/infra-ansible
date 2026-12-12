@@ -39,7 +39,7 @@ ansible-lint playbooks/<name>.yml
 | `filebrowser.yml` | filebrowser | |
 | `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,observability,telemetry,mongodb,rabbitmq}_enabled`) |
 | `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
-| `observability.yml` | uye_deploy | Volumes/networks, Grafana secrets, signed infra-observability release |
+| `observability.yml` | uye_deploy | Declared volumes/networks (`uye_deploy_volumes`/`_networks`), Grafana secrets, signed infra-observability release |
 | `telemetry.yml` | uye_deploy | Volumes/network, GID-rendered manifests, signed infra-telemetry release (after observability) |
 | `mongodb.yml` | uye_deploy | Secrets, user snapshots, mongo-backup release, mongod start (`-e mongodb_upgrade=true` to upgrade), keyfile, `rs.initiate`, user sync |
 | `rabbitmq.yml` | uye_deploy | Secrets, user snapshots, signed infra-rabbitmq release; executor hook syncs admin and users |

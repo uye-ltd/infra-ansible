@@ -1,10 +1,4 @@
 ---
-- name: Create RabbitMQ volume and network
-  ansible.builtin.include_tasks: resources.yml
-  vars:
-    uye_deploy_resource_volumes: "{{ uye_deploy_rabbitmq_volumes }}"
-    uye_deploy_resource_networks: [{name: rabbitmq-net}]
-
 - name: Install RabbitMQ user descriptor snapshots
   ansible.builtin.include_tasks: snapshot.yml
   vars:

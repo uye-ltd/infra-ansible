@@ -252,7 +252,13 @@ User sync hooks run after the release is accepted. A failure marks the group
 `error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
 executor exit non-zero, but never rolls the image back. The role creates volumes and networks
 with the names Compose used before (`infra-observability_prometheus-data`, `mongo-net`, ...),
-so existing data is reused. Telemetry manifests are rendered from templates with the host's
+so existing data is reused. Every external resource is declared once in `uye_deploy_volumes` /
+`uye_deploy_networks` (`roles/uye_deploy/vars/main.yml`) with an `owner` release group;
+`tests/test_resources.py` keeps the list equal to the manifests. New resources get
+`uye.owner` and `uye.managed-by` labels (existing ones are only reported, Docker cannot relabel).
+`create: false` entries (edge certs, portainer data and network) must already exist and are
+asserted, not created. Postgres resources are created by `postgres.yml` after the release pair
+verifies. Telemetry manifests are rendered from templates with the host's
 `docker` and `systemd-journal` GIDs.
 
 **First install order:** `uye-deploy.yml`, then `postgres.yml`, `observability.yml`,

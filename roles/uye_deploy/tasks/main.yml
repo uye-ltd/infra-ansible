@@ -73,6 +73,11 @@
          + ((uye_deploy_rabbitmq_enabled | bool) | ternary([uye_deploy_group_rabbitmq], []))
          + [uye_deploy_group_edge, uye_deploy_group_portainer] }}
 
+# Resources come before manifests are validated and before targets.json lists a group.
+# Postgres is deferred to playbooks/postgres.yml (see uye_deploy_resource_deferred_owners).
+- name: Create or verify declared Docker volumes and networks
+  ansible.builtin.include_tasks: resources.yml
+
 - name: Install trusted static Compose manifests
   ansible.builtin.copy:
     src: "compose/{{ item.manifest }}"

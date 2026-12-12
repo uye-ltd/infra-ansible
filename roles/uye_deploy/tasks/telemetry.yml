@@ -25,12 +25,6 @@
       - uye_deploy_docker_gid | string is match('^[0-9]+$')
       - uye_deploy_journal_gid | string is match('^[0-9]+$')
 
-- name: Create telemetry volumes and network
-  ansible.builtin.include_tasks: resources.yml
-  vars:
-    uye_deploy_resource_volumes: "{{ uye_deploy_telemetry_volumes }}"
-    uye_deploy_resource_networks: "{{ uye_deploy_telemetry_networks }}"
-
 - name: Render telemetry Compose manifests
   ansible.builtin.template:
     src: "compose/{{ item.manifest }}.j2"

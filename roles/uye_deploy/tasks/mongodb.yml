@@ -1,10 +1,4 @@
 ---
-- name: Create MongoDB volumes and network
-  ansible.builtin.include_tasks: resources.yml
-  vars:
-    uye_deploy_resource_volumes: "{{ uye_deploy_mongodb_volumes }}"
-    uye_deploy_resource_networks: [{name: mongo-net}]
-
 - name: Install MongoDB user spec snapshots
   ansible.builtin.include_tasks: snapshot.yml
   vars:
