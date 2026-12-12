@@ -283,18 +283,20 @@
         - [docker, ps, -aq, --filter, "label=com.docker.compose.project={{ decom_project }}"]
         - [docker, ps, -aq, --filter, label=runner-managed=true]
         - [iptables, -w, -S]
-        - [ss, -Hltn, "sport = :8080"]
+        # Port 8080 may belong to unrelated services (e.g. zigbee2mqtt on 127.0.0.1:8080), so
+        # check only that no container publishes the retired poller's 0.0.0.0:8080.
+        - [docker, ps, -q, --filter, publish=8080, --filter, "label=com.docker.compose.service=deployer"]
       register: decom_after
       changed_when: false
       check_mode: false
       when: not ansible_check_mode
 
-    - name: Assert no runner containers, chains or listener on 8080 remain
+    - name: Assert no runner containers, chains or poller listener remain
       ansible.builtin.assert:
         that:
           - decom_after.results[0].stdout | length == 0
           - decom_after.results[1].stdout | length == 0
           - decom_after.results[2].stdout is not search('INFRA-RUNNER-')
           - decom_after.results[3].stdout | length == 0
-        fail_msg: Runner resources remain; inspect containers, iptables and listeners on :8080
+        fail_msg: Runner resources remain; inspect containers, iptables and the poller port
       when: not ansible_check_mode
