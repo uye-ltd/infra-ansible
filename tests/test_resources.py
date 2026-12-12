@@ -69,6 +69,14 @@ class ResourceListTest(unittest.TestCase):
                 for res in reserved:
                     self.assertFalse(net.overlaps(res), f"{r['name']} overlaps reserved {res}")
 
+    def test_string_healthchecks_do_not_repeat_cmd_shell(self):
+        """A string healthcheck already runs in a shell; a leading CMD/CMD-SHELL word breaks it."""
+        for path in sorted((ROLE / 'files/compose').glob('*.yml')):
+            for name, service in (yaml.safe_load(path.read_text()).get('services') or {}).items():
+                test = (service.get('healthcheck') or {}).get('test')
+                if isinstance(test, str):
+                    self.assertFalse(test.split()[0].startswith('CMD'), f'{path.name}:{name}')
+
 
 if __name__ == '__main__':
     unittest.main()
