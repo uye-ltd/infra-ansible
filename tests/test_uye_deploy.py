@@ -387,5 +387,47 @@ class SecretsTest(unittest.TestCase):
                     REAL_ALLOWLIST()
 
 
+class StatusTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.status = Path(self.dir.name) / 'status.json'
+        patches = [patch.object(module, 'STATUS', self.status),
+                   patch.object(module, 'trusted', lambda *a, **k: None)]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def read(self):
+        return json.loads(self.status.read_text())['targets']
+
+    def test_full_run_replaces_all_targets(self):
+        self.status.write_text(json.dumps({'targets': {'old-group': {'result': 'ok'}}}))
+        module.write_status({'infra-edge': {'result': 'ok'}}, partial=False, known={'infra-edge'})
+        self.assertEqual(set(self.read()), {'infra-edge'})
+
+    def test_targeted_run_keeps_other_known_groups(self):
+        self.status.write_text(json.dumps({'targets': {
+            'infra-edge': {'result': 'ok'}, 'infra-postgres': {'result': 'ok'},
+            'infra-vault': {'result': 'ok'}}}))
+        module.write_status({'infra-postgres': {'result': 'error', 'reason': 'x'}}, partial=True,
+                            known={'infra-edge', 'infra-postgres'})
+        targets = self.read()
+        self.assertEqual(set(targets), {'infra-edge', 'infra-postgres'})
+        self.assertEqual(targets['infra-postgres']['result'], 'error')
+        self.assertIn('checked_at', targets['infra-postgres'])
+        self.assertNotIn('checked_at', targets['infra-edge'])
+
+    def test_targeted_run_survives_missing_or_damaged_status(self):
+        for content in (None, 'not json', '[]'):
+            with self.subTest(content=content):
+                if content is None:
+                    self.status.unlink(missing_ok=True)
+                else:
+                    self.status.write_text(content)
+                module.write_status({'infra-edge': {'result': 'ok'}}, partial=True, known={'infra-edge'})
+                self.assertEqual(set(self.read()), {'infra-edge'})
+
+
 if __name__ == '__main__':
     unittest.main()
