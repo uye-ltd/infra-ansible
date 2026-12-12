@@ -37,9 +37,14 @@ ansible-lint playbooks/<name>.yml
 | `keygen.yml` | _(localhost only)_ | Run once before `wireguard.yml` — generates keypairs, writes `secrets/wireguard.yml` and `secrets/clients/*.conf` |
 | `wireguard.yml` | ufw, wireguard | Requires `secrets/wireguard.yml` (produced by `keygen.yml`) |
 | `filebrowser.yml` | filebrowser | |
-| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and Postgres target state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_postgres_enabled`) |
+| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,observability,telemetry,mongodb,rabbitmq}_enabled`) |
 | `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
+| `observability.yml` | uye_deploy | Volumes/networks, Grafana secrets, signed infra-observability release |
+| `telemetry.yml` | uye_deploy | Volumes/network, GID-rendered manifests, signed infra-telemetry release (after observability) |
+| `mongodb.yml` | uye_deploy | Secrets, user snapshots, mongo-backup release, mongod start (`-e mongodb_upgrade=true` to upgrade), keyfile, `rs.initiate`, user sync |
+| `rabbitmq.yml` | uye_deploy | Secrets, user snapshots, signed infra-rabbitmq release; executor hook syncs admin and users |
 | `runner-decommission.yml` | _(tasks only)_ | One-off, idempotent removal of the retired self-hosted runner stack. Run once, after `uye-deploy.yml` and after every repo builds on GitHub-hosted runners |
+| `vault-retire.yml` | _(tasks only)_ | One-off, idempotent: stop/remove infra-vault containers and empty `vault-net`; keeps volumes, keys and checkout. Run after `uye-deploy.yml` |
 | `site.yml` | common → users → ufw → git → caddy → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout
@@ -58,7 +63,7 @@ roles/
   wireguard/        # WireGuard server: install, sysctl, wg0.conf, UFW rules (51820/udp + 53 from VPN subnet), explicit iptables FORWARD/MASQUERADE, wg-quick service, dnsmasq
   filebrowser/      # FileBrowser binary, systemd unit, JSON config
   storage/          # Mount block devices via ansible.posix.mount, persist in /etc/fstab
-  uye_deploy/       # Signed release executor: /usr/local/libexec/uye-deploy, targets.json allowlist, fixed Compose manifests, systemd timer, Postgres provision
+  uye_deploy/       # Signed release executor: /usr/local/libexec/uye-deploy, targets.json allowlist (vars/main.yml catalog), fixed Compose manifests (files/compose, templates/compose), systemd timer, Postgres provision, MongoDB/RabbitMQ user sync helpers, per-service tasks
 inventory/
   hosts.yml         # Static YAML inventory
   group_vars/       # Variables scoped to host groups
@@ -80,6 +85,7 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 **Secrets:** Two patterns are used depending on the role:
 
 - **WireGuard** — keys live in `secrets/wireguard.yml`, generated once by `playbooks/keygen.yml` and loaded into the role via `ansible.builtin.include_vars`. Never commit this file. Back it up externally.
+- **Executor services** — Postgres, Grafana, MongoDB and RabbitMQ passwords are generated on the server by `uye_deploy` (`openssl rand -hex 32`, once, never overwritten) into root-owned files under `/etc/uye-deploy/secrets/`. They never leave the server and are never shell-sourced. Images receive them only through the executor's process env (`secrets` in `targets.json` → Compose `secrets: environment:`), `env_file`, or stdin of `docker exec -i` (user sync helpers).
 - **Everything else** — secrets are pulled at runtime from the local `.env` file (via `lookup('env', ...)` with a `regex_findall` fallback that reads `.env` directly) or from an external secrets manager. The `.env` file sits one level above the repo root and is gitignored. Current secrets used this way:
   - `FILEBROWSER_ADMIN_PASSWORD` — FileBrowser admin password
   - `ANDROID_SSH_PUBLIC_KEY` — ed25519 public key for Android SSH access (Termius); added to `ssh_public_keys` list for the user in `group_vars/all.yml`

@@ -16,7 +16,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-vault, infra-edge, infra-portainer and infra-postgres |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge and infra-portainer |
 
 ## Quick start
 
@@ -216,6 +216,12 @@ ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml
 # server-only secrets, provision tenants and verify an initial backup.
 ansible-playbook -i inventory/hosts.yml playbooks/postgres.yml
 
+# Other executor-managed services (see "Signed release executor" below)
+ansible-playbook -i inventory/hosts.yml playbooks/observability.yml
+ansible-playbook -i inventory/hosts.yml playbooks/telemetry.yml
+ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml
+ansible-playbook -i inventory/hosts.yml playbooks/rabbitmq.yml
+
 # Run everything at once (requires secrets/wireguard.yml)
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml
 ```
@@ -223,11 +229,82 @@ ansible-playbook -i inventory/hosts.yml playbooks/site.yml
 ### Signed release executor
 
 `playbooks/uye-deploy.yml` installs `/usr/local/libexec/uye-deploy`, its allowlist
-(`/etc/uye-deploy/targets.json`), the fixed Compose manifests and the systemd timer.
-Timer and Postgres target state come from inventory (`uye_deploy_timer_enabled`,
-`uye_deploy_postgres_enabled` in `host_vars`), so reruns keep the timer running and
-keep infra-postgres in the allowlist. Vault credentials are not managed by Ansible:
-`/etc/uye-deploy/secrets/vault-token` and `vault-unseal-key` must already exist.
+(`/etc/uye-deploy/targets.json`), the fixed Compose manifests in `/etc/uye-deploy/compose/`
+and the systemd timer. Every minute the executor checks each release group's `main` SHA,
+verifies the cosign signature of every image (`latest` and the SHA tag must name the same
+signed digest, and the image revision label must match), deploys changed services one by one
+with `docker compose up -d --no-deps`, waits for health and restores the previous signed
+digest when a check fails. It has no remote command channel; CI never reaches the server.
+
+Release groups, in reconcile order, each enabled by an inventory flag (`host_vars`):
+
+| Group | Flag | Services | Hook after acceptance |
+|---|---|---|---|
+| infra-postgres | `uye_deploy_postgres_enabled` | postgres, postgres-backup | tenant provision (blocking: failure rolls back) |
+| infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana, grafana-mcp | none |
+| infra-telemetry | `uye_deploy_telemetry_enabled` | docker-proxy, alloy-gateway, docker-stats, alloy-node | none |
+| infra-mongodb | `uye_deploy_mongodb_enabled` | mongo-backup (mongod: see below) | `uye-mongodb-sync` |
+| infra-rabbitmq | `uye_deploy_rabbitmq_enabled` | rabbitmq | `uye-rabbitmq-sync` |
+| infra-edge | always | nginx | none |
+| infra-portainer | always | portainer | none |
+
+User sync hooks run after the release is accepted. A failure marks the group
+`error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
+executor exit non-zero, but never rolls the image back. The role creates volumes and networks
+with the names Compose used before (`infra-observability_prometheus-data`, `mongo-net`, ...),
+so existing data is reused. Telemetry manifests are rendered from templates with the host's
+`docker` and `systemd-journal` GIDs.
+
+**First install order:** `uye-deploy.yml`, then `postgres.yml`, `observability.yml`,
+`telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`. Each
+service playbook enables its group, runs the executor for that group and fails unless the
+result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
+
+**Secrets** live in `/etc/uye-deploy/secrets/` (root, 0600; the directory is 0710 for the
+Postgres tenant job group). Ansible generates each missing value once with
+`openssl rand -hex 32` and never overwrites an existing one:
+
+| File | Contents |
+|---|---|
+| `postgres-tenants.env`, `postgres-superuser` | Postgres superuser and tenant passwords |
+| `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
+| `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
+| `mongodb-users.env` | `MONGO_USER_<NAME>` per `infra-mongodb/mongodb/users/<name>.json` |
+| `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
+| `rabbitmq-users.env` | `RABBITMQ_USER_<NAME>` per `infra-rabbitmq/rabbitmq/users/<name>.user` |
+| `edge.env` | rendered from inventory |
+
+User specs are copied as root-owned snapshots from the control machine's sibling checkouts
+(`../infra-mongodb/mongodb/users/*.json` to `/etc/uye-deploy/mongodb/users/`,
+`../infra-rabbitmq/rabbitmq/users/*.user` to `/etc/uye-deploy/rabbitmq/users/`); those
+checkouts must exist next to `infra-ansible`. Removing a spec removes its snapshot but never
+drops the user. To add a user, commit the spec in the service repo and rerun
+`uye-deploy.yml` (or the service playbook): Ansible seeds its password, the next executor
+cycle creates it. Read a password on the server with
+`sudo grep MONGO_USER_ORDERS_API /etc/uye-deploy/secrets/mongodb-users.env`.
+
+**mongod** is never restarted by the executor. The executor accepts the signed digest for
+`mongo-backup`; `playbooks/mongodb.yml` starts mongod with that same digest when it is not
+running, fills the replica-set keyfile volume once, runs `rs.initiate()` once and syncs users.
+To upgrade mongod to the accepted digest:
+
+```bash
+ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade=true
+```
+
+### Retiring Vault (one-off)
+
+Nothing reads Vault any more. After `uye-deploy.yml` has removed the infra-vault group,
+`playbooks/vault-retire.yml` stops and removes the `vault` and `vault-unseal` containers and
+removes `vault-net` when nothing is attached. It keeps the volumes
+`infra-vault_vault-data` and `infra-vault_vault-logs`, `/etc/uye-deploy/secrets/vault-*`
+and `/home/ghrunner/infra-vault`, so Vault can be restored. Rerun `caddy.yml` to drop the
+`vault.uye.rocks` site.
+
+```bash
+ansible-playbook -i inventory/hosts.yml playbooks/vault-retire.yml --check
+ansible-playbook -i inventory/hosts.yml playbooks/vault-retire.yml
+```
 
 ### Retiring the self-hosted runner (one-off)
 
