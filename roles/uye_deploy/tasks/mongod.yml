@@ -1,0 +1,159 @@
+---
+# mongod lifecycle, used only by playbooks/mongodb.yml. The executor never restarts mongod:
+# it accepts the signed digest for mongo-backup, and this file starts mongod with that same
+# digest when it is not running, or upgrades it when uye_deploy_mongodb_upgrade is true.
+- name: Read accepted MongoDB release
+  ansible.builtin.slurp:
+    src: /var/lib/uye-deploy/infra-mongodb.json
+  register: uye_deploy_mongodb_state
+
+- name: Resolve accepted MongoDB image digest
+  ansible.builtin.set_fact:
+    uye_deploy_mongodb_image: "ghcr.io/uye-ltd/mongodb@{{ (uye_deploy_mongodb_state.content | b64decode | from_json).digests.mongodb }}"
+
+- name: Require a pinned digest
+  ansible.builtin.assert:
+    that: uye_deploy_mongodb_image is match('^ghcr\.io/uye-ltd/mongodb@sha256:[0-9a-f]{64}$')
+
+- name: Read MongoDB root credentials
+  ansible.builtin.slurp:
+    src: /etc/uye-deploy/secrets/mongodb.env
+  register: uye_deploy_mongodb_env
+  no_log: true
+
+- name: Extract MongoDB root credentials without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_mongodb_root_user: >-
+      {{ (uye_deploy_mongodb_env.content | b64decode
+          | regex_findall('(?m)^MONGO_ROOT_USERNAME=([A-Za-z0-9_.-]+)$')) | first | default('') }}
+    uye_deploy_mongodb_root_password: >-
+      {{ (uye_deploy_mongodb_env.content | b64decode
+          | regex_findall('(?m)^MONGO_ROOT_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Require valid MongoDB root credentials
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_mongodb_root_user | length > 0
+      - uye_deploy_mongodb_root_password | length == 64
+  no_log: true
+
+# Regenerating the keyfile on an initiated replica set would break member auth: only fill
+# an empty volume. Uses the accepted, already pulled image instead of an unsigned helper.
+- name: Check replica-set keyfile
+  ansible.builtin.command:
+    argv: [docker, run, --rm, --pull, never, --network, none, --user, '0', --entrypoint, test,
+           -v, 'infra-mongodb-keyfile:/k', "{{ uye_deploy_mongodb_image }}", -s, /k/keyfile]
+  register: uye_deploy_mongodb_keyfile
+  changed_when: false
+  failed_when: uye_deploy_mongodb_keyfile.rc not in [0, 1]
+  check_mode: false
+
+# 756 random bytes -> 1008 base64 chars, inside MongoDB's 6..1024 limit; uid 999 is mongodb.
+- name: Generate replica-set keyfile once
+  ansible.builtin.command:
+    argv: [docker, run, --rm, --pull, never, --network, none, --user, '0', --entrypoint, sh,
+           -v, 'infra-mongodb-keyfile:/k', "{{ uye_deploy_mongodb_image }}", -ec,
+           'umask 077; head -c 756 /dev/urandom | base64 | tr -d "\n" > /k/keyfile.new;
+            chown 999:999 /k/keyfile.new; chmod 400 /k/keyfile.new; mv /k/keyfile.new /k/keyfile']
+  when: uye_deploy_mongodb_keyfile.rc == 1
+  changed_when: true
+
+- name: Find running mongod
+  ansible.builtin.command:
+    argv: [docker, ps, -q, --filter, status=running,
+           --filter, label=com.docker.compose.project=infra-mongodb,
+           --filter, label=com.docker.compose.service=mongodb]
+  register: uye_deploy_mongod_running
+  changed_when: false
+  check_mode: false
+
+- name: Decide whether mongod starts or upgrades
+  ansible.builtin.set_fact:
+    uye_deploy_mongod_apply: >-
+      {{ uye_deploy_mongod_running.stdout_lines | length == 0 or (uye_deploy_mongodb_upgrade | default(false) | bool) }}
+
+# The rendered file always describes the mongod this playbook last started.
+- name: Render mongod manifest with the accepted digest
+  ansible.builtin.template:
+    src: compose/mongodb.yml.j2
+    dest: /var/lib/uye-deploy/rendered/infra-mongodb-mongodb.yml
+    owner: root
+    group: root
+    mode: '0600'
+  when: uye_deploy_mongod_apply | bool
+
+- name: Validate rendered mongod manifest
+  ansible.builtin.command:
+    argv: [docker, compose, --project-name, infra-mongodb, -f, /var/lib/uye-deploy/rendered/infra-mongodb-mongodb.yml,
+           config, --no-env-resolution, --quiet]
+  changed_when: false
+  when: uye_deploy_mongod_apply | bool
+
+- name: Start or upgrade mongod
+  ansible.builtin.command:
+    argv: [docker, compose, --project-name, infra-mongodb, --project-directory, /etc/uye-deploy/compose,
+           -f, /var/lib/uye-deploy/rendered/infra-mongodb-mongodb.yml,
+           up, -d, --no-deps, --no-build, --pull, never, mongodb]
+  environment:
+    MONGO_ROOT_PASSWORD: "{{ uye_deploy_mongodb_root_password }}"
+  when: uye_deploy_mongod_apply | bool
+  changed_when: true
+  no_log: true
+
+- name: Wait for healthy mongod with the accepted image
+  ansible.builtin.command:
+    argv: [docker, inspect, mongodb]
+  register: uye_deploy_mongod_health
+  until: >-
+    uye_deploy_mongod_health.rc == 0
+    and (uye_deploy_mongod_health.stdout | from_json | first).State.Health.Status | default('') == 'healthy'
+    and (uye_deploy_mongod_health.stdout | from_json | first).Config.Labels['com.docker.compose.project'] | default('') == 'infra-mongodb'
+    and (not (uye_deploy_mongod_apply | bool)
+         or (uye_deploy_mongod_health.stdout | from_json | first).Config.Image == uye_deploy_mongodb_image)
+  retries: 40
+  delay: 3
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not ansible_check_mode or uye_deploy_mongod_running.stdout_lines | length == 1
+
+- name: Require healthy mongod
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_mongod_health.rc == 0
+      - (uye_deploy_mongod_health.stdout | from_json | first).State.Health.Status | default('') == 'healthy'
+      - >-
+        not (uye_deploy_mongod_apply | bool)
+        or (uye_deploy_mongod_health.stdout | from_json | first).Config.Image == uye_deploy_mongodb_image
+    fail_msg: mongod did not become healthy with the accepted image; check docker logs mongodb
+  when: uye_deploy_mongod_health is not skipped
+
+- name: Find mongod container for replica-set setup
+  ansible.builtin.command:
+    argv: [docker, ps, -q, --filter, status=running,
+           --filter, label=com.docker.compose.project=infra-mongodb,
+           --filter, label=com.docker.compose.service=mongodb]
+  register: uye_deploy_mongod_id
+  changed_when: false
+  failed_when: uye_deploy_mongod_id.stdout_lines | length != 1
+  when: not ansible_check_mode
+
+# rs.status() throws NotYetInitialized (94) before rs.initiate(). JS goes through stdin, so the
+# root password is in neither argv nor container environment.
+- name: Initiate replica set once and wait for a primary
+  ansible.builtin.command:
+    argv: [docker, exec, -i, "{{ uye_deploy_mongod_id.stdout }}", mongosh, --quiet, --file, /dev/stdin]
+    stdin: |
+      db.getSiblingDB('admin').auth({{ uye_deploy_mongodb_root_user | to_json }}, {{ uye_deploy_mongodb_root_password | to_json }});
+      try { rs.status(); } catch (e) {
+        if (e.code !== 94) { throw e; }
+        rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongodb:27017'}]});
+        print('initiated');
+      }
+      for (let i = 0; i < 60 && !db.hello().isWritablePrimary; i++) { sleep(1000); }
+      if (!db.hello().isWritablePrimary) { throw new Error('rs0 has no primary'); }
+  register: uye_deploy_mongod_rs
+  changed_when: "'initiated' in uye_deploy_mongod_rs.stdout"
+  when: not ansible_check_mode
+  no_log: true

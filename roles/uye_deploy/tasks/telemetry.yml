@@ -1,0 +1,43 @@
+---
+- name: Require observability for the telemetry ingest network
+  ansible.builtin.assert:
+    that: uye_deploy_observability_enabled | bool
+    fail_msg: infra-telemetry pushes to observability-ingest; enable uye_deploy_observability_enabled
+
+- name: Look up host groups granted to telemetry containers
+  ansible.builtin.getent:
+    database: group
+    key: "{{ item }}"
+    fail_key: false
+  loop: [docker, systemd-journal]
+  register: uye_deploy_telemetry_groups
+
+# A missing group falls back to nogroup (65534), which fails closed: the socket or journal
+# stays unreadable while everything else keeps working.
+- name: Resolve docker and systemd-journal GIDs
+  ansible.builtin.set_fact:
+    uye_deploy_docker_gid: "{{ (uye_deploy_telemetry_groups.results[0].ansible_facts.getent_group.docker | default([none, '65534']))[1] }}"
+    uye_deploy_journal_gid: "{{ (uye_deploy_telemetry_groups.results[1].ansible_facts.getent_group['systemd-journal'] | default([none, '65534']))[1] }}"
+
+- name: Require numeric GIDs
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_docker_gid | string is match('^[0-9]+$')
+      - uye_deploy_journal_gid | string is match('^[0-9]+$')
+
+- name: Create telemetry volumes and network
+  ansible.builtin.include_tasks: resources.yml
+  vars:
+    uye_deploy_resource_volumes: "{{ uye_deploy_telemetry_volumes }}"
+    uye_deploy_resource_networks: "{{ uye_deploy_telemetry_networks }}"
+
+- name: Render telemetry Compose manifests
+  ansible.builtin.template:
+    src: "compose/{{ item.manifest }}.j2"
+    dest: "/etc/uye-deploy/compose/{{ item.manifest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ uye_deploy_group_telemetry.images }}"
+  loop_control:
+    label: "{{ item.manifest }}"

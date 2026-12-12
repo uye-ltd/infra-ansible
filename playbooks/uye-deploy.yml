@@ -1,21 +1,11 @@
 ---
-# Install or update the signed release executor. Timer and Postgres target state
-# come from inventory (uye_deploy_timer_enabled, uye_deploy_postgres_enabled), so
-# a rerun keeps the timer running and keeps infra-postgres in targets.json.
-# First Postgres install goes through playbooks/postgres.yml instead.
+# Install or update the signed release executor. Timer and release-group state come from
+# inventory (uye_deploy_timer_enabled, uye_deploy_<group>_enabled), so a rerun keeps the timer
+# running and every enabled group in targets.json. The role validates every installed
+# manifest with `docker compose config` before writing targets.json. First installs go
+# through postgres.yml, observability.yml, telemetry.yml, mongodb.yml and rabbitmq.yml.
 - name: Install signed release executor
   hosts: servers
   become: true
   roles:
     - uye_deploy
-  tasks:
-    - name: Verify fixed Compose manifests can be parsed
-      ansible.builtin.command:
-        argv: [docker, compose, --project-name, "{{ item.project }}", -f, "{{ item.file }}", config, --no-env-resolution, --quiet]
-      loop:
-        - {project: infra-edge, file: /etc/uye-deploy/compose/edge.yml}
-        - {project: infra-vault, file: /etc/uye-deploy/compose/vault-unseal.yml}
-        - {project: infra-portainer, file: /etc/uye-deploy/compose/portainer.yml}
-        - {project: infra-postgres, file: /etc/uye-deploy/compose/postgres.yml}
-        - {project: infra-postgres, file: /etc/uye-deploy/compose/postgres-backup.yml}
-      changed_when: false

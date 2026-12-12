@@ -12,6 +12,11 @@
 
 - name: Seed missing tenant passwords
   ansible.builtin.include_tasks: seed-password.yml
+  vars:
+    uye_deploy_secret_env_path: /etc/uye-deploy/secrets/postgres-tenants.env
+    uye_deploy_secret_env_group: uye-postgres-provision
+    uye_deploy_secret_env_mode: '0640'
+    uye_deploy_secret_env_content: "{{ uye_deploy_existing_tenant_env.content | b64decode }}"
   loop:
     - "{{ uye_deploy_tenant_prefix }}_OWNER_PASSWORD"
     - "{{ uye_deploy_tenant_prefix }}_APP_PASSWORD"

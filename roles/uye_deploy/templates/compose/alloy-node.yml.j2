@@ -1,0 +1,71 @@
+# {{ ansible_managed }}
+# Rendered by Ansible (roles/uye_deploy/tasks/telemetry.yml). Output must not contain Compose
+# interpolation; the executor rejects any rendered manifest that does.
+services:
+  alloy-node:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 384m
+    # Host network: interface counters, probes on 127.0.0.1 and direct reach to containers on
+    # telemetry-net. Host PID namespace: /host/proc/1 is the host's init (mount table, netns).
+    network_mode: host
+    pid: host
+    user: "473:473"
+    # The journal is root:systemd-journal 0640: the host's systemd-journal GID.
+    group_add: ["{{ uye_deploy_journal_gid }}"]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+      - --server.http.listen-addr=127.0.0.1:12345
+    environment:
+      PROMETHEUS_REMOTE_WRITE_URL: http://127.0.0.1:9090/api/v1/write
+      LOKI_PUSH_URL: http://127.0.0.1:3100/loki/api/v1/push
+      PROBE_EDGE_URL: http://127.0.0.1/healthz
+      TELEMETRY_NET: telemetry-net
+    volumes:
+      - type: bind
+        source: /proc
+        target: /host/proc
+        read_only: true
+      - type: bind
+        source: /sys
+        target: /host/sys
+        read_only: true
+      # Docker requires rslave for a source that contains its data root.
+      - type: bind
+        source: /
+        target: /host/root
+        read_only: true
+        bind:
+          propagation: rslave
+      - type: bind
+        source: /var/log/journal
+        target: /var/log/journal
+        read_only: true
+      # Connecting to a unix socket needs no write access to the mount.
+      - docker-proxy:/run/docker-proxy:ro
+      - alloy-node-data:/var/lib/alloy/data
+    tmpfs: ["/tmp:size=32m"]
+    healthcheck:
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:12345/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+volumes:
+  docker-proxy:
+    external: true
+    name: infra-telemetry_docker-proxy
+  alloy-node-data:
+    external: true
+    name: infra-telemetry_alloy-node-data

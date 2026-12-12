@@ -1,0 +1,32 @@
+---
+# Run the executor for one release group and require it to succeed. Inputs:
+#   uye_deploy_apply_target            group name, e.g. infra-observability
+#   uye_deploy_apply_allow_sync_error  accept "user sync failed" (release accepted, hook failed)
+# Check mode runs the read-only --check instead. A concurrent timer run holds the executor
+# lock, so lock contention is retried.
+- name: Run signed release executor for {{ uye_deploy_apply_target }}
+  ansible.builtin.command:
+    argv: "{{ ['/usr/local/libexec/uye-deploy'] + (['--check'] if ansible_check_mode else []) + ['--target', uye_deploy_apply_target] }}"
+  register: uye_deploy_apply_run
+  until: "'executor already running' not in uye_deploy_apply_run.stderr"
+  retries: 20
+  delay: 15
+  changed_when: not ansible_check_mode
+  failed_when: false
+  check_mode: false
+
+- name: Read executor result for {{ uye_deploy_apply_target }}
+  ansible.builtin.set_fact:
+    uye_deploy_apply_result: >-
+      {{ ((uye_deploy_apply_run.stdout | from_json) if uye_deploy_apply_run.stdout | length > 0 else {})
+         .get(uye_deploy_apply_target, {'result': 'error', 'reason': uye_deploy_apply_run.stderr | trim}) }}
+
+- name: Require release result for {{ uye_deploy_apply_target }}
+  ansible.builtin.assert:
+    that: >-
+      uye_deploy_apply_result.result == (ansible_check_mode | ternary('verified', 'ok'))
+      or (uye_deploy_apply_allow_sync_error | default(false) | bool
+          and uye_deploy_apply_result.result == 'error'
+          and uye_deploy_apply_result.reason | default('') is match('user sync failed'))
+    fail_msg: "{{ uye_deploy_apply_target }}: {{ uye_deploy_apply_result.result }} {{ uye_deploy_apply_result.reason | default('') }}"
+    success_msg: "{{ uye_deploy_apply_target }}: {{ uye_deploy_apply_result.result }} {{ uye_deploy_apply_result.reason | default('') }}"

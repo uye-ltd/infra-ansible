@@ -1,0 +1,41 @@
+# {{ ansible_managed }}
+# Rendered by Ansible (roles/uye_deploy/tasks/telemetry.yml). Output must not contain Compose
+# interpolation; the executor rejects any rendered manifest that does.
+services:
+  alloy-gateway:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 256m
+    user: "473:473"
+    volumes: [alloy-gateway-data:/var/lib/alloy/data]
+    tmpfs: ["/tmp:size=32m"]
+    healthcheck:
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:12345/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      telemetry:
+        aliases: [alloy-gateway]
+      ingest: {}
+volumes:
+  alloy-gateway-data:
+    external: true
+    name: infra-telemetry_alloy-gateway-data
+networks:
+  telemetry:
+    external: true
+    name: telemetry-net
+  # Created with infra-observability's resources: reaches Prometheus, Loki and Tempo only.
+  ingest:
+    external: true
+    name: observability-ingest

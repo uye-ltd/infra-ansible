@@ -1,0 +1,54 @@
+---
+# Copy root-owned descriptor snapshots from a control-machine checkout and drop stale ones.
+# Data in the service is never removed. Inputs: uye_deploy_snapshot_src (checkout directory),
+# uye_deploy_snapshot_dest, uye_deploy_snapshot_pattern (e.g. '*.json').
+- name: Check control-machine checkout {{ uye_deploy_snapshot_src }}
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_snapshot_src }}"
+  delegate_to: localhost
+  become: false
+  register: uye_deploy_snapshot_checkout
+
+- name: Require the control-machine checkout
+  ansible.builtin.assert:
+    that: uye_deploy_snapshot_checkout.stat.isdir | default(false)
+    fail_msg: "{{ uye_deploy_snapshot_src }} is missing on the control machine; clone it next to infra-ansible"
+
+- name: Create snapshot directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - "{{ uye_deploy_snapshot_dest | dirname }}"
+    - "{{ uye_deploy_snapshot_dest }}"
+
+- name: Install descriptor snapshots
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ uye_deploy_snapshot_dest }}/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ lookup('ansible.builtin.fileglob', uye_deploy_snapshot_src + '/' + uye_deploy_snapshot_pattern, wantlist=True) }}"
+
+- name: Find installed descriptor snapshots
+  ansible.builtin.find:
+    paths: "{{ uye_deploy_snapshot_dest }}"
+    patterns: "{{ uye_deploy_snapshot_pattern }}"
+    file_type: file
+  register: uye_deploy_snapshot_installed
+
+- name: Remove snapshots absent from the checkout
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ uye_deploy_snapshot_installed.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when: >-
+    item.path | basename not in
+    (lookup('ansible.builtin.fileglob', uye_deploy_snapshot_src + '/' + uye_deploy_snapshot_pattern, wantlist=True)
+    | map('basename') | list)

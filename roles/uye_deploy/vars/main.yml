@@ -1,0 +1,119 @@
+---
+# Release-group catalog rendered into /etc/uye-deploy/targets.json. Order matters: the executor
+# reconciles groups in this order (observability creates nothing telemetry needs at runtime, but
+# its ingest endpoints should be up first). `manifest` is a file name under
+# /etc/uye-deploy/compose; `template: true` means roles/uye_deploy/templates/compose/<m>.j2.
+# `secrets` maps a Compose `secrets: <x>: environment: <ENV>` name to a root-owned hex64 file.
+uye_deploy_group_postgres:
+  name: infra-postgres
+  github_repo: uye-ltd/infra-postgres
+  workflow: ci.yml
+  images:
+    - key: postgres
+      repo: ghcr.io/uye-ltd/postgres
+      project: infra-postgres
+      service: postgres
+      manifest: postgres.yml
+      health: healthy
+      secrets: {POSTGRES_PASSWORD: /etc/uye-deploy/secrets/postgres-superuser}
+    - key: pg-backup
+      repo: ghcr.io/uye-ltd/pg-backup
+      project: infra-postgres
+      service: postgres-backup
+      manifest: postgres-backup.yml
+      health: running
+      secrets: {POSTGRES_PASSWORD: /etc/uye-deploy/secrets/postgres-superuser}
+
+uye_deploy_group_observability:
+  name: infra-observability
+  github_repo: uye-ltd/infra-observability
+  workflow: ci.yml
+  images:
+    - {key: prometheus, repo: ghcr.io/uye-ltd/prometheus, project: infra-observability, service: prometheus,
+       manifest: prometheus.yml, health: healthy}
+    - {key: loki, repo: ghcr.io/uye-ltd/loki, project: infra-observability, service: loki,
+       manifest: loki.yml, health: healthy}
+    - {key: tempo, repo: ghcr.io/uye-ltd/tempo, project: infra-observability, service: tempo,
+       manifest: tempo.yml, health: healthy}
+    - key: grafana
+      repo: ghcr.io/uye-ltd/grafana
+      project: infra-observability
+      service: grafana
+      manifest: grafana.yml
+      health: healthy
+      secrets:
+        GRAFANA_ADMIN_PASSWORD: /etc/uye-deploy/secrets/grafana-admin-password
+        GRAFANA_SECRET_KEY: /etc/uye-deploy/secrets/grafana-secret-key
+    - {key: grafana-mcp, repo: ghcr.io/uye-ltd/grafana-mcp, project: infra-observability, service: grafana-mcp,
+       manifest: grafana-mcp.yml, health: healthy}
+
+uye_deploy_group_telemetry:
+  name: infra-telemetry
+  github_repo: uye-ltd/infra-telemetry
+  workflow: ci.yml
+  images:
+    - {key: docker-proxy, repo: ghcr.io/uye-ltd/docker-proxy, project: infra-telemetry, service: docker-proxy,
+       manifest: docker-proxy.yml, template: true, health: healthy}
+    - {key: alloy-gateway, repo: ghcr.io/uye-ltd/alloy-gateway, project: infra-telemetry, service: alloy-gateway,
+       manifest: alloy-gateway.yml, template: true, health: healthy}
+    - {key: docker-stats, repo: ghcr.io/uye-ltd/docker-stats, project: infra-telemetry, service: docker-stats,
+       manifest: docker-stats.yml, template: true, health: healthy}
+    - {key: alloy-node, repo: ghcr.io/uye-ltd/alloy-node, project: infra-telemetry, service: alloy-node,
+       manifest: alloy-node.yml, template: true, health: healthy}
+
+# One image serves mongod and mongo-backup. The executor manages only mongo-backup; mongod is
+# started and upgraded by playbooks/mongodb.yml with the digest accepted here.
+uye_deploy_group_mongodb:
+  name: infra-mongodb
+  github_repo: uye-ltd/infra-mongodb
+  workflow: ci.yml
+  images:
+    - {key: mongodb, repo: ghcr.io/uye-ltd/mongodb, project: infra-mongodb, service: mongo-backup,
+       manifest: mongo-backup.yml, health: running}
+
+uye_deploy_group_rabbitmq:
+  name: infra-rabbitmq
+  github_repo: uye-ltd/infra-rabbitmq
+  workflow: ci.yml
+  images:
+    - {key: rabbitmq, repo: ghcr.io/uye-ltd/rabbitmq, project: infra-rabbitmq, service: rabbitmq,
+       manifest: rabbitmq.yml, health: healthy}
+
+uye_deploy_group_edge:
+  name: infra-edge
+  github_repo: uye-ltd/infra-edge
+  workflow: ci.yml
+  images:
+    - {key: nginx, repo: ghcr.io/uye-ltd/infra-edge, project: infra-edge, service: nginx,
+       manifest: edge.yml, health: healthy}
+
+uye_deploy_group_portainer:
+  name: infra-portainer
+  github_repo: uye-ltd/infra-portainer
+  workflow: ci.yml
+  images:
+    - {key: portainer, repo: ghcr.io/uye-ltd/portainer, project: infra-portainer, service: portainer,
+       manifest: portainer.yml, health: healthy}
+
+# Host volumes and networks keep the names Compose used to create, so existing data is reused.
+uye_deploy_observability_volumes:
+  - infra-observability_prometheus-data
+  - infra-observability_loki-data
+  - infra-observability_tempo-data
+  - infra-observability_grafana-data
+uye_deploy_observability_networks:
+  - {name: observability-net, subnet: 172.21.0.0/26, internal: false}
+  - {name: observability-ingest, subnet: 172.21.0.64/26, internal: true}
+uye_deploy_telemetry_volumes:
+  - infra-telemetry_docker-proxy
+  - infra-telemetry_alloy-node-data
+  - infra-telemetry_alloy-gateway-data
+uye_deploy_telemetry_networks:
+  - {name: telemetry-net, subnet: 172.21.1.0/24, internal: true}
+uye_deploy_mongodb_volumes:
+  - infra-mongodb_mongo-data
+  - infra-mongodb_mongo-configdb
+  - infra-mongodb_mongo-backups
+  - infra-mongodb-keyfile
+uye_deploy_rabbitmq_volumes:
+  - infra-rabbitmq_rabbitmq-data

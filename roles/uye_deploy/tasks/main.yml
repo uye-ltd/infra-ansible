@@ -20,7 +20,6 @@
   loop:
     - {path: /etc/uye-deploy, mode: '0755'}
     - {path: /etc/uye-deploy/compose, mode: '0755'}
-    - {path: /etc/uye-deploy/vault-policies, mode: '0755'}
     - {path: /var/lib/uye-deploy, mode: '0700'}
     - {path: /var/lib/uye-deploy/rendered, mode: '0700'}
     - {path: /usr/local/libexec, mode: '0755'}
@@ -41,68 +40,49 @@
     group: "{{ (uye_deploy_postgres_enabled | bool) | ternary('uye-postgres-provision', 'root') }}"
     mode: "{{ (uye_deploy_postgres_enabled | bool) | ternary('0710', '0700') }}"
 
-- name: Install executor code
-  ansible.builtin.copy:
-    src: uye-deploy
-    dest: /usr/local/libexec/uye-deploy
-    owner: root
-    group: root
-    mode: '0755'
-
-- name: Install dedicated tenant provision helper
-  ansible.builtin.copy:
-    src: uye-postgres-provision
-    dest: /usr/local/libexec/uye-postgres-provision
-    owner: root
-    group: root
-    mode: '0755'
-
-- name: Install Vault policy snapshot from Ansible checkout
+- name: Install executor code and root-owned helpers
   ansible.builtin.copy:
     src: "{{ item }}"
-    dest: "/etc/uye-deploy/vault-policies/{{ item | basename }}"
+    dest: "/usr/local/libexec/{{ item }}"
     owner: root
     group: root
-    mode: '0644'
-  loop: "{{ lookup('ansible.builtin.fileglob', playbook_dir + '/../../infra-vault/vault/policies/*.hcl', wantlist=True) }}"
-
-- name: Find old Vault policy snapshot files
-  ansible.builtin.find:
-    paths: /etc/uye-deploy/vault-policies
-    patterns: '*.hcl'
-    file_type: file
-  register: uye_deploy_old_policies
-
-- name: Remove policies removed from Ansible snapshot
-  ansible.builtin.file:
-    path: "{{ item.path }}"
-    state: absent
-  loop: "{{ uye_deploy_old_policies.files }}"
-  when: >-
-    item.path | basename not in
-    (lookup('ansible.builtin.fileglob', playbook_dir + '/../../infra-vault/vault/policies/*.hcl', wantlist=True) | map('basename') | list)
-
-- name: Install trusted Compose manifests
-  ansible.builtin.copy:
-    src: "compose/{{ item }}"
-    dest: "/etc/uye-deploy/compose/{{ item }}"
-    owner: root
-    group: root
-    mode: '0644'
+    mode: '0755'
   loop:
-    - edge.yml
-    - vault-unseal.yml
-    - portainer.yml
-    - postgres.yml
-    - postgres-backup.yml
+    - uye-deploy
+    - uye-postgres-provision
+    - uye-mongodb-sync
+    - uye-rabbitmq-sync
 
-- name: Install executor allowlist
-  ansible.builtin.template:
-    src: targets.json.j2
-    dest: /etc/uye-deploy/targets.json
+# Vault is retired: the executor no longer manages vault-unseal or writes policies.
+# Vault data, keys and /etc/uye-deploy/secrets/vault-* stay (see playbooks/vault-retire.yml).
+- name: Remove retired Vault executor inputs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/uye-deploy/compose/vault-unseal.yml
+    - /etc/uye-deploy/vault-policies
+
+- name: Select enabled release groups
+  ansible.builtin.set_fact:
+    uye_deploy_active_groups: >-
+      {{ ((uye_deploy_postgres_enabled | bool) | ternary([uye_deploy_group_postgres], []))
+         + ((uye_deploy_observability_enabled | bool) | ternary([uye_deploy_group_observability], []))
+         + ((uye_deploy_telemetry_enabled | bool) | ternary([uye_deploy_group_telemetry], []))
+         + ((uye_deploy_mongodb_enabled | bool) | ternary([uye_deploy_group_mongodb], []))
+         + ((uye_deploy_rabbitmq_enabled | bool) | ternary([uye_deploy_group_rabbitmq], []))
+         + [uye_deploy_group_edge, uye_deploy_group_portainer] }}
+
+- name: Install trusted static Compose manifests
+  ansible.builtin.copy:
+    src: "compose/{{ item.manifest }}"
+    dest: "/etc/uye-deploy/compose/{{ item.manifest }}"
     owner: root
     group: root
     mode: '0644'
+  loop: "{{ uye_deploy_active_groups | map(attribute='images') | flatten | rejectattr('template', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.manifest }}"
 
 - name: Install edge environment from Ansible inventory
   ansible.builtin.template:
@@ -113,21 +93,45 @@
     mode: '0600'
   no_log: true
 
-- name: Check server-only Vault credentials
-  ansible.builtin.stat:
-    path: "{{ item }}"
-  loop:
-    - /etc/uye-deploy/secrets/vault-token
-    - /etc/uye-deploy/secrets/vault-unseal-key
-  register: uye_deploy_vault_secret_files
-  no_log: true
+# Resources, secrets, snapshots and rendered manifests must exist before targets.json lists
+# a group: the executor rejects the whole allowlist when a listed manifest is missing.
+- name: Install Postgres provision inputs when enabled
+  ansible.builtin.include_tasks: postgres.yml
+  when: uye_deploy_postgres_enabled | bool
 
-- name: Require server-only Vault credentials
-  ansible.builtin.assert:
-    that:
-      - uye_deploy_vault_secret_files.results | rejectattr('stat.exists') | list | length == 0
-    fail_msg: Missing /etc/uye-deploy/secrets/vault-token or vault-unseal-key; install them manually (mode 0600, root)
-  no_log: true
+- name: Install observability inputs when enabled
+  ansible.builtin.include_tasks: observability.yml
+  when: uye_deploy_observability_enabled | bool
+
+- name: Install telemetry inputs when enabled
+  ansible.builtin.include_tasks: telemetry.yml
+  when: uye_deploy_telemetry_enabled | bool
+
+- name: Install MongoDB inputs when enabled
+  ansible.builtin.include_tasks: mongodb.yml
+  when: uye_deploy_mongodb_enabled | bool
+
+- name: Install RabbitMQ inputs when enabled
+  ansible.builtin.include_tasks: rabbitmq.yml
+  when: uye_deploy_rabbitmq_enabled | bool
+
+- name: Validate installed Compose manifests
+  ansible.builtin.command:
+    argv: [docker, compose, --project-name, "{{ item.project }}", -f, "/etc/uye-deploy/compose/{{ item.manifest }}",
+           config, --no-env-resolution, --quiet]
+  loop: "{{ uye_deploy_active_groups | map(attribute='images') | flatten }}"
+  loop_control:
+    label: "{{ item.manifest }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Install executor allowlist
+  ansible.builtin.template:
+    src: targets.json.j2
+    dest: /etc/uye-deploy/targets.json
+    owner: root
+    group: root
+    mode: '0644'
 
 - name: Install executor systemd units
   ansible.builtin.copy:
@@ -152,7 +156,3 @@
     daemon_reload: true
     enabled: "{{ uye_deploy_timer_enabled | bool }}"
     state: "{{ (uye_deploy_timer_enabled | bool) | ternary('started', 'stopped') }}"
-
-- name: Install Postgres provision inputs when enabled
-  ansible.builtin.include_tasks: postgres.yml
-  when: uye_deploy_postgres_enabled | bool

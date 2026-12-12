@@ -1,0 +1,19 @@
+---
+# Install or update infra-telemetry (docker-proxy, alloy-gateway, docker-stats, alloy-node).
+# Requires infra-observability (its ingest network and endpoints): run observability.yml first.
+# Later runs of uye-deploy.yml keep the group enabled through inventory
+# (uye_deploy_telemetry_enabled).
+- name: Install trusted infra-telemetry release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_telemetry_enabled: true
+  roles:
+    - uye_deploy
+  tasks:
+    - name: Apply signed infra-telemetry release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-telemetry

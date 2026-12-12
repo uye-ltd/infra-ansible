@@ -1,0 +1,29 @@
+---
+- name: Create RabbitMQ volume and network
+  ansible.builtin.include_tasks: resources.yml
+  vars:
+    uye_deploy_resource_volumes: "{{ uye_deploy_rabbitmq_volumes }}"
+    uye_deploy_resource_networks: [{name: rabbitmq-net}]
+
+- name: Install RabbitMQ user descriptor snapshots
+  ansible.builtin.include_tasks: snapshot.yml
+  vars:
+    uye_deploy_snapshot_src: "{{ playbook_dir }}/../../infra-rabbitmq/rabbitmq/users"
+    uye_deploy_snapshot_dest: /etc/uye-deploy/rabbitmq/users
+    uye_deploy_snapshot_pattern: '*.user'
+
+- name: Seed RabbitMQ administrator credentials once
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: /etc/uye-deploy/secrets/rabbitmq.env
+    uye_deploy_secret_env_fixed: {RABBITMQ_ADMIN_USER: admin}
+    uye_deploy_secret_env_keys: [RABBITMQ_ADMIN_PASSWORD]
+
+- name: Seed passwords for declared RabbitMQ users
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: /etc/uye-deploy/secrets/rabbitmq-users.env
+    uye_deploy_secret_env_keys: >-
+      {{ lookup('ansible.builtin.fileglob', playbook_dir + '/../../infra-rabbitmq/rabbitmq/users/*.user', wantlist=True)
+         | map('basename') | map('regex_replace', '\.user$', '') | map('replace', '-', '_') | map('upper')
+         | map('regex_replace', '^', 'RABBITMQ_USER_') | list }}

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Create or update MongoDB users from root-owned snapshots. Never drops a user.
+
+Passwords reach mongosh only through stdin of `docker exec -i`: never argv, never
+container environment. Messages on stderr are fixed text and never carry secrets.
+"""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+USERS = Path("/etc/uye-deploy/mongodb/users")
+ROOT_ENV = Path("/etc/uye-deploy/secrets/mongodb.env")
+USERS_ENV = Path("/etc/uye-deploy/secrets/mongodb-users.env")
+PROJECT, SERVICE = "infra-mongodb", "mongodb"
+ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C"}
+HEX64 = re.compile(r"[0-9a-f]{64}")
+USER_NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
+DB_NAME = re.compile(r"[A-Za-z0-9_-]{1,63}")
+ROOT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+ENV_LINE = re.compile(r"([A-Z][A-Z0-9_]*)=(.*)")
+
+
+class SyncError(Exception):
+    pass
+
+
+def trusted_file(path):
+    path = Path(path)
+    for part in (path, *path.parents):
+        info = part.lstat()
+        if part.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SyncError(f"unsafe trusted path: {part}")
+    if not path.is_file():
+        raise SyncError(f"not a regular file: {path}")
+
+
+def read_env(path, secret=True):
+    """KEY=VALUE lines only; duplicates and malformed lines are errors. Never shell-sourced."""
+    trusted_file(path)
+    if secret and path.stat().st_mode & 0o077:
+        raise SyncError(f"secret file readable by others: {path.name}")
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = ENV_LINE.fullmatch(line)
+        if not match or match[1] in values:
+            raise SyncError(f"malformed or duplicate entry in {path.name}")
+        values[match[1]] = match[2]
+    return values
+
+
+def env_key(name):
+    return "MONGO_USER_" + name.replace("-", "_").upper()
+
+
+def parse_spec(path):
+    """Validate one user spec; return {user, db, roles}."""
+    trusted_file(path)
+    try:
+        spec = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SyncError(f"{path.name}: invalid JSON") from exc
+    if not isinstance(spec, dict) or set(spec) - {"user", "db", "roles"}:
+        raise SyncError(f"{path.name}: unexpected fields")
+    user, db, roles = spec.get("user"), spec.get("db"), spec.get("roles")
+    if not isinstance(user, str) or not USER_NAME.fullmatch(user) or user != path.stem:
+        raise SyncError(f"{path.name}: user must match the file name")
+    if not isinstance(db, str) or not DB_NAME.fullmatch(db):
+        raise SyncError(f"{path.name}: invalid db")
+    if not isinstance(roles, list):
+        raise SyncError(f"{path.name}: roles must be a list")
+    for role in roles:
+        if isinstance(role, str) and DB_NAME.fullmatch(role):
+            continue
+        if (isinstance(role, dict) and set(role) == {"role", "db"}
+                and all(isinstance(role[k], str) and DB_NAME.fullmatch(role[k]) for k in role)):
+            continue
+        raise SyncError(f"{path.name}: invalid role entry")
+    return {"user": user, "db": db, "roles": roles}
+
+
+def root_credentials():
+    values = read_env(ROOT_ENV)
+    user, password = values.get("MONGO_ROOT_USERNAME", ""), values.get("MONGO_ROOT_PASSWORD", "")
+    if not ROOT_NAME.fullmatch(user) or not HEX64.fullmatch(password):
+        raise SyncError("invalid root credentials in mongodb.env")
+    return user, password
+
+
+def plan(specs, passwords):
+    """Pair specs with passwords. Returns (ready, skipped_names)."""
+    ready, skipped = [], []
+    for spec in specs:
+        password = passwords.get(env_key(spec["user"]))
+        if password is None:
+            skipped.append(spec["user"])
+        elif not HEX64.fullmatch(password):
+            raise SyncError(f"invalid password for {spec['user']}")
+        else:
+            ready.append((spec, password))
+    return ready, skipped
+
+
+def script(root, ready):
+    """JS for mongosh. All values are JSON literals (ASCII-escaped), so no value becomes code."""
+    root_user, root_password = root
+    payload = [{"user": s["user"], "db": s["db"], "roles": s["roles"], "pwd": p} for s, p in ready]
+    return (
+        f"db.getSiblingDB('admin').auth({json.dumps(root_user)}, {json.dumps(root_password)});\n"
+        f"const users = {json.dumps(payload)};\n"
+        "for (const u of users) {\n"
+        "  const target = db.getSiblingDB(u.db);\n"
+        "  if (target.getUser(u.user) === null) {\n"
+        "    target.createUser({user: u.user, pwd: u.pwd, roles: u.roles});\n"
+        "    print('created: ' + u.user + '@' + u.db);\n"
+        "  } else {\n"
+        "    target.updateUser(u.user, {pwd: u.pwd, roles: u.roles});\n"
+        "    print('updated: ' + u.user + '@' + u.db);\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+def docker(args, input_text=None):
+    try:
+        result = subprocess.run(["docker", *args], input=input_text, text=True, capture_output=True,
+                                env=ENV, timeout=180, check=False)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise SyncError("docker unavailable or timed out") from exc
+    if result.returncode:
+        raise SyncError(f"docker {args[0]} failed ({result.returncode})")
+    return result.stdout
+
+
+def container():
+    ids = docker(["ps", "-q", "--filter", "status=running",
+                  "--filter", f"label=com.docker.compose.project={PROJECT}",
+                  "--filter", f"label=com.docker.compose.service={SERVICE}"]).split()
+    if len(ids) != 1:
+        raise SyncError("expected exactly one running mongodb container")
+    return ids[0]
+
+
+def main():
+    specs = [parse_spec(path) for path in sorted(USERS.glob("*.json"))] if USERS.is_dir() else []
+    if not specs:
+        print("no user specs")
+        return 0
+    ready, skipped = plan(specs, read_env(USERS_ENV))
+    if ready:
+        output = docker(["exec", "-i", container(), "mongosh", "--quiet", "--file", "/dev/stdin"],
+                        script(root_credentials(), ready))
+        sys.stdout.write(output)
+    if skipped:
+        raise SyncError("no password for: " + ", ".join(skipped))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (SyncError, OSError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, SyncError) else type(exc).__name__
+        print(f"mongodb sync failed: {message}", file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,19 @@
+---
+# Install or update infra-rabbitmq. The executor's sync hook creates the administrator from
+# /etc/uye-deploy/secrets/rabbitmq.env and app users from the .user snapshots.
+# Later runs of uye-deploy.yml keep the group enabled through inventory
+# (uye_deploy_rabbitmq_enabled).
+- name: Install trusted infra-rabbitmq release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_rabbitmq_enabled: true
+  roles:
+    - uye_deploy
+  tasks:
+    - name: Apply signed infra-rabbitmq release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-rabbitmq

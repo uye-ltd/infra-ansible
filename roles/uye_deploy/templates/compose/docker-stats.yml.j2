@@ -1,0 +1,34 @@
+# {{ ansible_managed }}
+# Rendered by Ansible (roles/uye_deploy/tasks/telemetry.yml). Output must not contain Compose
+# interpolation; the executor rejects any rendered manifest that does.
+services:
+  # Per-container metrics from the Docker API, sent as OTLP to alloy-gateway.
+  docker-stats:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 128m
+    user: "473:473"
+    volumes: ["docker-proxy:/run/docker-proxy:ro"]
+    healthcheck:
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks: [telemetry]
+volumes:
+  docker-proxy:
+    external: true
+    name: infra-telemetry_docker-proxy
+networks:
+  telemetry:
+    external: true
+    name: telemetry-net

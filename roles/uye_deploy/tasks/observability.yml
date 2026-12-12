@@ -1,0 +1,14 @@
+---
+- name: Create observability volumes and networks
+  ansible.builtin.include_tasks: resources.yml
+  vars:
+    uye_deploy_resource_volumes: "{{ uye_deploy_observability_volumes }}"
+    uye_deploy_resource_networks: "{{ uye_deploy_observability_networks }}"
+
+- name: Seed Grafana secrets once
+  ansible.builtin.include_tasks: seed-file.yml
+  loop:
+    - /etc/uye-deploy/secrets/grafana-admin-password
+    - /etc/uye-deploy/secrets/grafana-secret-key
+  loop_control:
+    loop_var: uye_deploy_secret_file
