@@ -122,12 +122,12 @@ uye_deploy_volumes:
 
 uye_deploy_networks:
   - {name: postgres-net, owner: infra-postgres, internal: false}
-  - {name: observability-net, owner: infra-observability, subnet: 172.21.0.0/26, internal: false}
-  - {name: observability-ingest, owner: infra-observability, subnet: 172.21.0.64/26, internal: true}
-  - {name: telemetry-net, owner: infra-telemetry, subnet: 172.21.1.0/24, internal: true}
+  - {name: observability-net, owner: infra-observability, subnet: 172.22.0.0/26, internal: false}
+  - {name: observability-ingest, owner: infra-observability, subnet: 172.22.0.64/26, internal: true}
+  - {name: telemetry-net, owner: infra-telemetry, subnet: 172.22.1.0/24, internal: true}
   - {name: mongo-net, owner: infra-mongodb, internal: false}
   - {name: rabbitmq-net, owner: infra-rabbitmq, internal: false}
-  - {name: portainer-net, owner: infra-portainer, create: false}
+  - {name: portainer-net, owner: infra-portainer, subnet: 172.21.0.0/24, internal: false, create: false}
 
 # Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
 # creates its resources only after the signed release pair verifies, via

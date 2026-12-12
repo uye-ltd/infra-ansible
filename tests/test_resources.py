@@ -58,6 +58,17 @@ class ResourceListTest(unittest.TestCase):
             for b, nb in nets[i + 1:]:
                 self.assertFalse(na.overlaps(nb), f'{a} overlaps {b}')
 
+    def test_subnets_avoid_host_ranges(self):
+        """Declared subnets must not collide with Docker's default pool, WireGuard or the LAN."""
+        host = yaml.safe_load((ROLE.parents[1] / 'inventory/host_vars/uye-home.yml').read_text())
+        reserved = [ipaddress.ip_network(p['base']) for p in host.get('docker_address_pools', [])]
+        reserved += [ipaddress.ip_network('10.0.0.0/24'), ipaddress.ip_network('192.168.1.0/24')]
+        for r in VARS['uye_deploy_networks']:
+            if 'subnet' in r:
+                net = ipaddress.ip_network(r['subnet'])
+                for res in reserved:
+                    self.assertFalse(net.overlaps(res), f"{r['name']} overlaps reserved {res}")
+
 
 if __name__ == '__main__':
     unittest.main()

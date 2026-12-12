@@ -128,6 +128,27 @@ all:
           ansible_ssh_private_key_file: ~/.ssh/id_ed25519
 ```
 
+#### SSH access (uye-home)
+
+The checked-in inventory points `uye-home` at the SSH alias `uyehome`, so the operator's
+`~/.ssh/config` decides the route and the key:
+
+```
+Match originalhost uyehome exec "arp -n 192.168.1.1 2>/dev/null | grep -q <home-router-mac>"
+    HostName 192.168.1.15
+
+Host uyehome
+    HostName 10.0.0.1          # WireGuard address when away from home
+    User rwrotson
+    IdentityFile ~/.ssh/homeserver_ed25519
+    IdentitiesOnly yes
+    HostKeyAlias uyehome
+```
+
+`10.0.0.1` only works while the WireGuard tunnel to uye-home is up; another full-tunnel VPN
+can route `10.0.0.0/24` elsewhere and make SSH fail before the banner. Check with
+`route -n get 10.0.0.1` (expect the WireGuard utun) and `ansible -i inventory/hosts.yml servers -m ping`.
+
 ### 5. Configure variables
 
 Open `group_vars/all.yml` and set at minimum:
