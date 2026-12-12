@@ -1,0 +1,37 @@
+---
+# Install or update infra-mongodb. The executor manages only mongo-backup; mongod is started
+# here with the digest the executor accepted, and restarted only with -e mongodb_upgrade=true:
+#   ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade=true
+# Later runs of uye-deploy.yml keep the group enabled through inventory
+# (uye_deploy_mongodb_enabled).
+- name: Install trusted infra-mongodb release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_mongodb_enabled: true
+    uye_deploy_mongodb_upgrade: "{{ mongodb_upgrade | default(false) | bool }}"
+  roles:
+    - uye_deploy
+  tasks:
+    # On first install mongod is not running yet, so the user sync hook fails after the
+    # release is accepted; that result is expected here.
+    - name: Accept signed MongoDB release and start mongo-backup
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-mongodb
+        uye_deploy_apply_allow_sync_error: true
+
+    - name: Start or upgrade mongod with the accepted digest
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: mongod.yml
+
+    - name: Re-run release and user sync with mongod up
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-mongodb
+        uye_deploy_apply_allow_sync_error: false

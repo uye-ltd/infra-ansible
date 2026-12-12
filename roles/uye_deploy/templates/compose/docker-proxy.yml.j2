@@ -1,0 +1,38 @@
+# {{ ansible_managed }}
+# Rendered by Ansible (roles/uye_deploy/tasks/telemetry.yml). Output must not contain Compose
+# interpolation; the executor rejects any rendered manifest that does.
+services:
+  # Read-only, path-allowlisted Docker API as a unix socket in the docker-proxy volume.
+  docker-proxy:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 64m
+    network_mode: none
+    # Owner of the mode-0600 socket; alloy-node and docker-stats run with the same uid.
+    user: "473:473"
+    # Read access to /var/run/docker.sock (root:docker 0660): the host's docker GID.
+    group_add: ["{{ uye_deploy_docker_gid }}"]
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+      - docker-proxy:/run/docker-proxy
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+volumes:
+  docker-proxy:
+    external: true
+    name: infra-telemetry_docker-proxy

@@ -1,0 +1,33 @@
+services:
+  prometheus:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 1g
+    ports: ["127.0.0.1:9090:9090"]
+    volumes: [prometheus-data:/prometheus]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks: [observability, ingest]
+volumes:
+  prometheus-data:
+    external: true
+    name: infra-observability_prometheus-data
+networks:
+  observability:
+    external: true
+    name: observability-net
+  ingest:
+    external: true
+    name: observability-ingest

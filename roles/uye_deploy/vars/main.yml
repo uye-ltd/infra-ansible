@@ -1,0 +1,143 @@
+---
+# Release-group catalog rendered into /etc/uye-deploy/targets.json. Order matters: the executor
+# reconciles groups in this order (observability creates nothing telemetry needs at runtime, but
+# its ingest endpoints should be up first). `manifest` is a file name under
+# /etc/uye-deploy/compose; `template: true` means roles/uye_deploy/templates/compose/<m>.j2.
+# `secrets` maps a Compose `secrets: <x>: environment: <ENV>` name to a root-owned hex64 file.
+uye_deploy_group_postgres:
+  name: infra-postgres
+  github_repo: uye-ltd/infra-postgres
+  workflow: ci.yml
+  images:
+    - key: postgres
+      repo: ghcr.io/uye-ltd/postgres
+      project: infra-postgres
+      service: postgres
+      manifest: postgres.yml
+      health: healthy
+      secrets: {POSTGRES_PASSWORD: /etc/uye-deploy/secrets/postgres-superuser}
+    - key: pg-backup
+      repo: ghcr.io/uye-ltd/pg-backup
+      project: infra-postgres
+      service: postgres-backup
+      manifest: postgres-backup.yml
+      health: running
+      secrets: {POSTGRES_PASSWORD: /etc/uye-deploy/secrets/postgres-superuser}
+
+uye_deploy_group_observability:
+  name: infra-observability
+  github_repo: uye-ltd/infra-observability
+  workflow: ci.yml
+  images:
+    - {key: prometheus, repo: ghcr.io/uye-ltd/prometheus, project: infra-observability, service: prometheus,
+       manifest: prometheus.yml, health: healthy}
+    - {key: loki, repo: ghcr.io/uye-ltd/loki, project: infra-observability, service: loki,
+       manifest: loki.yml, health: healthy}
+    - {key: tempo, repo: ghcr.io/uye-ltd/tempo, project: infra-observability, service: tempo,
+       manifest: tempo.yml, health: healthy}
+    - key: grafana
+      repo: ghcr.io/uye-ltd/grafana
+      project: infra-observability
+      service: grafana
+      manifest: grafana.yml
+      health: healthy
+      secrets:
+        GRAFANA_ADMIN_PASSWORD: /etc/uye-deploy/secrets/grafana-admin-password
+        GRAFANA_SECRET_KEY: /etc/uye-deploy/secrets/grafana-secret-key
+    - {key: grafana-mcp, repo: ghcr.io/uye-ltd/grafana-mcp, project: infra-observability, service: grafana-mcp,
+       manifest: grafana-mcp.yml, health: healthy}
+
+uye_deploy_group_telemetry:
+  name: infra-telemetry
+  github_repo: uye-ltd/infra-telemetry
+  workflow: ci.yml
+  images:
+    - {key: docker-proxy, repo: ghcr.io/uye-ltd/docker-proxy, project: infra-telemetry, service: docker-proxy,
+       manifest: docker-proxy.yml, template: true, health: healthy}
+    - {key: alloy-gateway, repo: ghcr.io/uye-ltd/alloy-gateway, project: infra-telemetry, service: alloy-gateway,
+       manifest: alloy-gateway.yml, template: true, health: healthy}
+    - {key: docker-stats, repo: ghcr.io/uye-ltd/docker-stats, project: infra-telemetry, service: docker-stats,
+       manifest: docker-stats.yml, template: true, health: healthy}
+    - {key: alloy-node, repo: ghcr.io/uye-ltd/alloy-node, project: infra-telemetry, service: alloy-node,
+       manifest: alloy-node.yml, template: true, health: healthy}
+
+# One image serves mongod and mongo-backup. The executor manages only mongo-backup; mongod is
+# started and upgraded by playbooks/mongodb.yml with the digest accepted here.
+uye_deploy_group_mongodb:
+  name: infra-mongodb
+  github_repo: uye-ltd/infra-mongodb
+  workflow: ci.yml
+  images:
+    - {key: mongodb, repo: ghcr.io/uye-ltd/mongodb, project: infra-mongodb, service: mongo-backup,
+       manifest: mongo-backup.yml, health: running}
+
+uye_deploy_group_rabbitmq:
+  name: infra-rabbitmq
+  github_repo: uye-ltd/infra-rabbitmq
+  workflow: ci.yml
+  images:
+    - {key: rabbitmq, repo: ghcr.io/uye-ltd/rabbitmq, project: infra-rabbitmq, service: rabbitmq,
+       manifest: rabbitmq.yml, health: healthy}
+
+uye_deploy_group_edge:
+  name: infra-edge
+  github_repo: uye-ltd/infra-edge
+  workflow: ci.yml
+  images:
+    - {key: nginx, repo: ghcr.io/uye-ltd/infra-edge, project: infra-edge, service: nginx,
+       manifest: edge.yml, health: healthy}
+
+uye_deploy_group_portainer:
+  name: infra-portainer
+  github_repo: uye-ltd/infra-portainer
+  workflow: ci.yml
+  images:
+    - {key: portainer, repo: ghcr.io/uye-ltd/portainer, project: infra-portainer, service: portainer,
+       manifest: portainer.yml, health: healthy}
+
+# Single source of truth for every external Docker volume and network a manifest uses
+# (tests/test_resources.py keeps it equal to the manifests). Names keep what Compose used to
+# create, so existing data is reused. `owner` is the release group name and becomes the
+# uye.owner label. `create: false` means the resource must already exist (it holds data
+# created outside this role): resources.yml asserts it exists instead of creating it, so a
+# typo cannot silently produce an empty volume. Networks: `internal` and `subnet` are
+# asserted against existing networks when declared.
+uye_deploy_volumes:
+  - {name: infra-postgres_postgres-data, owner: infra-postgres}
+  - {name: infra-postgres_postgres-backups, owner: infra-postgres}
+  - {name: infra-observability_prometheus-data, owner: infra-observability}
+  - {name: infra-observability_loki-data, owner: infra-observability}
+  - {name: infra-observability_tempo-data, owner: infra-observability}
+  - {name: infra-observability_grafana-data, owner: infra-observability}
+  - {name: infra-telemetry_docker-proxy, owner: infra-telemetry}
+  - {name: infra-telemetry_alloy-node-data, owner: infra-telemetry}
+  - {name: infra-telemetry_alloy-gateway-data, owner: infra-telemetry}
+  - {name: infra-mongodb_mongo-data, owner: infra-mongodb}
+  - {name: infra-mongodb_mongo-configdb, owner: infra-mongodb}
+  - {name: infra-mongodb_mongo-backups, owner: infra-mongodb}
+  - {name: infra-mongodb-keyfile, owner: infra-mongodb}
+  - {name: infra-rabbitmq_rabbitmq-data, owner: infra-rabbitmq}
+  - {name: infra-edge_certbot_certs, owner: infra-edge, create: false}
+  - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
+
+uye_deploy_networks:
+  - {name: postgres-net, owner: infra-postgres, internal: false}
+  - {name: observability-net, owner: infra-observability, subnet: 172.22.0.0/26, internal: false}
+  - {name: observability-ingest, owner: infra-observability, subnet: 172.22.0.64/26, internal: true}
+  - {name: telemetry-net, owner: infra-telemetry, subnet: 172.22.1.0/24, internal: true}
+  - {name: mongo-net, owner: infra-mongodb, internal: false}
+  - {name: rabbitmq-net, owner: infra-rabbitmq, internal: false}
+  - {name: portainer-net, owner: infra-portainer, subnet: 172.21.0.0/24, internal: false, create: false}
+
+# Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
+# creates its resources only after the signed release pair verifies, via
+# uye_deploy_resource_owners. Edge and portainer are always enabled.
+uye_deploy_resource_owner_enabled:
+  infra-postgres: "{{ uye_deploy_postgres_enabled | bool }}"
+  infra-observability: "{{ uye_deploy_observability_enabled | bool }}"
+  infra-telemetry: "{{ uye_deploy_telemetry_enabled | bool }}"
+  infra-mongodb: "{{ uye_deploy_mongodb_enabled | bool }}"
+  infra-rabbitmq: "{{ uye_deploy_rabbitmq_enabled | bool }}"
+  infra-edge: true
+  infra-portainer: true
+uye_deploy_resource_deferred_owners: [infra-postgres]

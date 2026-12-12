@@ -1,5 +1,7 @@
 ---
-# Postgres is only enabled after the existing services have completed executor cutover.
+# First install of the Postgres release pair. The timer stays stopped until the
+# initial backup succeeds; later runs of uye-deploy.yml keep Postgres enabled
+# through inventory (uye_deploy_postgres_enabled).
 - name: Install trusted Postgres release and provision tenants
   hosts: servers
   become: true
@@ -7,25 +9,6 @@
     uye_deploy_postgres_enabled: true
     uye_deploy_timer_enabled: false
   pre_tasks:
-    - name: Require completed deployer cutover
-      ansible.builtin.command:
-        argv: [systemctl, is-active, uye-deploy.timer]
-      changed_when: false
-
-    - name: Require a Dockerless poller before creating database resources
-      ansible.builtin.command:
-        argv: [docker, inspect, infra-runner-deployer-1]
-      register: uye_postgres_poller
-      changed_when: false
-
-    - name: Refuse legacy poller with Docker access
-      ansible.builtin.assert:
-        that:
-          - "'DOCKER_HOST=' not in (uye_postgres_poller.stdout | from_json)[0].Config.Env | join(' ')"
-          - >-
-            (uye_postgres_poller.stdout | from_json)[0].HostConfig.Binds | default([])
-            | select('search', 'docker.sock|/plugins|/workspace') | list | length == 0
-
     - name: Stop executor timer before changing its Postgres target table
       ansible.builtin.systemd_service:
         name: uye-deploy.timer
@@ -40,18 +23,12 @@
         argv: [/usr/local/libexec/uye-deploy, --check, --target, infra-postgres]
       changed_when: false
 
-    - name: Create database volumes with their stable names
-      ansible.builtin.command:
-        argv: [docker, volume, create, "{{ item }}"]
-      loop: [infra-postgres_postgres-data, infra-postgres_postgres-backups]
-      changed_when: false
-
-    - name: Create stable Postgres network if absent
-      ansible.builtin.command:
-        argv: [docker, network, create, postgres-net]
-      register: uye_postgres_network_create
-      failed_when: uye_postgres_network_create.rc != 0 and 'already exists' not in uye_postgres_network_create.stderr
-      changed_when: uye_postgres_network_create.rc == 0
+    - name: Create labelled Postgres volumes and network after release verification
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: resources.yml
+      vars:
+        uye_deploy_resource_owners: [infra-postgres]
 
     - name: Validate trusted Postgres Compose manifests
       ansible.builtin.command:

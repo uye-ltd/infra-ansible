@@ -43,8 +43,6 @@
     src: edge.env.j2
     dest: "{{ edge_repo_dir }}/.env"
     owner: "{{ edge_user }}"
-    # The deployer runs as root with all capabilities dropped. It needs group
-    # read access to this bind-mounted file because it cannot bypass mode 0600.
     group: root
     mode: "0640"
   when: not ansible_check_mode
@@ -91,13 +89,12 @@
   when: not ansible_check_mode
   tags: [edge, prepare]
 
-- name: Keep infra-edge checkout current for deployer descriptors
+# Retired: deployer descriptors are no longer read from the checkout.
+- name: Remove retired infra-edge checkout update cron
   ansible.builtin.cron:
     name: infra-edge checkout update
     user: "{{ edge_user }}"
-    minute: '*/5'
-    job: "git -C {{ edge_repo_dir }} pull --ff-only origin main"
-  when: not ansible_check_mode
+    state: absent
   tags: [edge, prepare]
 
 - name: Renew edge certificate daily

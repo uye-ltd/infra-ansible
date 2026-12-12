@@ -1,0 +1,19 @@
+---
+# Install or update infra-observability (Prometheus, Loki, Tempo, Grafana, Grafana MCP):
+# volumes, networks, Grafana secrets, then the signed release and a health-checked result.
+# Later runs of uye-deploy.yml keep the group enabled through inventory
+# (uye_deploy_observability_enabled).
+- name: Install trusted infra-observability release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_observability_enabled: true
+  roles:
+    - uye_deploy
+  tasks:
+    - name: Apply signed infra-observability release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-observability

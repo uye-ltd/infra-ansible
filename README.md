@@ -12,11 +12,11 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `docker` | Docker CE + Compose plugin |
 | `git` | Clone and keep in sync git repositories (public HTTPS + private via GitHub App) |
 | `caddy` | Caddy web server (reverse proxy, HTTPS via ACME) |
-| `edge` | Prepare signed NGINX edge, Cloudflare DNS certificate and explicit Caddy cutover |
+| `edge` | infra-edge checkout, Cloudflare DNS certificate and renewal cron |
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `runner` | Self-hosted GitHub Actions runner (ghrunner user, AppArmor, iptables egress policy) |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge and infra-portainer |
 
 ## Quick start
 
@@ -128,6 +128,27 @@ all:
           ansible_ssh_private_key_file: ~/.ssh/id_ed25519
 ```
 
+#### SSH access (uye-home)
+
+The checked-in inventory points `uye-home` at the SSH alias `uyehome`, so the operator's
+`~/.ssh/config` decides the route and the key:
+
+```
+Match originalhost uyehome exec "arp -n 192.168.1.1 2>/dev/null | grep -q <home-router-mac>"
+    HostName 192.168.1.15
+
+Host uyehome
+    HostName 10.0.0.1          # WireGuard address when away from home
+    User rwrotson
+    IdentityFile ~/.ssh/homeserver_ed25519
+    IdentitiesOnly yes
+    HostKeyAlias uyehome
+```
+
+`10.0.0.1` only works while the WireGuard tunnel to uye-home is up; another full-tunnel VPN
+can route `10.0.0.0/24` elsewhere and make SSH fail before the banner. Check with
+`route -n get 10.0.0.1` (expect the WireGuard utun) and `ansible -i inventory/hosts.yml servers -m ping`.
+
 ### 5. Configure variables
 
 Open `group_vars/all.yml` and set at minimum:
@@ -209,16 +230,126 @@ ansible-playbook -i inventory/hosts.yml playbooks/filebrowser.yml
 # Mount block devices (configure storage_mounts in host_vars first)
 ansible-playbook -i inventory/hosts.yml playbooks/storage.yml
 
-# Prepare the server for the self-hosted GitHub Actions runner (set RUNNER_GITHUB_TOKEN first)
-ansible-playbook -i inventory/hosts.yml playbooks/runner.yml
+# Install or update the signed release executor (allowlist, Compose manifests, timer)
+ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml
 
-# After infra-postgres is merged, signed and public in GHCR, register its two plugins,
-# create the server-only secrets, and verify an initial backup.
+# First Postgres install: add infra-postgres to the executor allowlist, create the
+# server-only secrets, provision tenants and verify an initial backup.
 ansible-playbook -i inventory/hosts.yml playbooks/postgres.yml
+
+# Other executor-managed services (see "Signed release executor" below)
+ansible-playbook -i inventory/hosts.yml playbooks/observability.yml
+ansible-playbook -i inventory/hosts.yml playbooks/telemetry.yml
+ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml
+ansible-playbook -i inventory/hosts.yml playbooks/rabbitmq.yml
 
 # Run everything at once (requires secrets/wireguard.yml)
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml
 ```
+
+### Signed release executor
+
+`playbooks/uye-deploy.yml` installs `/usr/local/libexec/uye-deploy`, its allowlist
+(`/etc/uye-deploy/targets.json`), the fixed Compose manifests in `/etc/uye-deploy/compose/`
+and the systemd timer. Every minute the executor checks each release group's `main` SHA,
+verifies the cosign signature of every image (`latest` and the SHA tag must name the same
+signed digest, and the image revision label must match), deploys changed services one by one
+with `docker compose up -d --no-deps`, waits for health and restores the previous signed
+digest when a check fails. It has no remote command channel; CI never reaches the server.
+
+Release groups, in reconcile order, each enabled by an inventory flag (`host_vars`):
+
+| Group | Flag | Services | Hook after acceptance |
+|---|---|---|---|
+| infra-postgres | `uye_deploy_postgres_enabled` | postgres, postgres-backup | tenant provision (blocking: failure rolls back) |
+| infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana, grafana-mcp | none |
+| infra-telemetry | `uye_deploy_telemetry_enabled` | docker-proxy, alloy-gateway, docker-stats, alloy-node | none |
+| infra-mongodb | `uye_deploy_mongodb_enabled` | mongo-backup (mongod: see below) | `uye-mongodb-sync` |
+| infra-rabbitmq | `uye_deploy_rabbitmq_enabled` | rabbitmq | `uye-rabbitmq-sync` |
+| infra-edge | always | nginx | none |
+| infra-portainer | always | portainer | none |
+
+User sync hooks run after the release is accepted. A failure marks the group
+`error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
+executor exit non-zero, but never rolls the image back. The role creates volumes and networks
+with the names Compose used before (`infra-observability_prometheus-data`, `mongo-net`, ...),
+so existing data is reused. Every external resource is declared once in `uye_deploy_volumes` /
+`uye_deploy_networks` (`roles/uye_deploy/vars/main.yml`) with an `owner` release group;
+`tests/test_resources.py` keeps the list equal to the manifests. New resources get
+`uye.owner` and `uye.managed-by` labels (existing ones are only reported, Docker cannot relabel).
+`create: false` entries (edge certs, portainer data and network) must already exist and are
+asserted, not created. Postgres resources are created by `postgres.yml` after the release pair
+verifies. Telemetry manifests are rendered from templates with the host's
+`docker` and `systemd-journal` GIDs.
+
+**First install order:** `uye-deploy.yml`, then `postgres.yml`, `observability.yml`,
+`telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`. Each
+service playbook enables its group, runs the executor for that group and fails unless the
+result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
+
+**Secrets** live in `/etc/uye-deploy/secrets/` (root, 0600; the directory is 0710 for the
+Postgres tenant job group). Ansible generates each missing value once with
+`openssl rand -hex 32` and never overwrites an existing one:
+
+| File | Contents |
+|---|---|
+| `postgres-tenants.env`, `postgres-superuser` | Postgres superuser and tenant passwords |
+| `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
+| `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
+| `mongodb-users.env` | `MONGO_USER_<NAME>` per `infra-mongodb/mongodb/users/<name>.json` |
+| `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
+| `rabbitmq-users.env` | `RABBITMQ_USER_<NAME>` per `infra-rabbitmq/rabbitmq/users/<name>.user` |
+| `edge.env` | rendered from inventory |
+
+User specs are copied as root-owned snapshots from the control machine's sibling checkouts
+(`../infra-mongodb/mongodb/users/*.json` to `/etc/uye-deploy/mongodb/users/`,
+`../infra-rabbitmq/rabbitmq/users/*.user` to `/etc/uye-deploy/rabbitmq/users/`); those
+checkouts must exist next to `infra-ansible`. Removing a spec removes its snapshot but never
+drops the user. To add a user, commit the spec in the service repo and rerun
+`uye-deploy.yml` (or the service playbook): Ansible seeds its password, the next executor
+cycle creates it. Read a password on the server with
+`sudo grep MONGO_USER_ORDERS_API /etc/uye-deploy/secrets/mongodb-users.env`.
+
+**mongod** is never restarted by the executor. The executor accepts the signed digest for
+`mongo-backup`; `playbooks/mongodb.yml` starts mongod with that same digest when it is not
+running, fills the replica-set keyfile volume once, runs `rs.initiate()` once and syncs users.
+To upgrade mongod to the accepted digest:
+
+```bash
+ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade=true
+```
+
+### Retiring Vault (one-off)
+
+Nothing reads Vault any more. After `uye-deploy.yml` has removed the infra-vault group,
+`playbooks/vault-retire.yml` stops and removes the `vault` and `vault-unseal` containers and
+removes `vault-net` when nothing is attached. It keeps the volumes
+`infra-vault_vault-data` and `infra-vault_vault-logs`, `/etc/uye-deploy/secrets/vault-*`
+and `/home/ghrunner/infra-vault`, so Vault can be restored. Rerun `caddy.yml` to drop the
+`vault.uye.rocks` site.
+
+```bash
+ansible-playbook -i inventory/hosts.yml playbooks/vault-retire.yml --check
+ansible-playbook -i inventory/hosts.yml playbooks/vault-retire.yml
+```
+
+### Retiring the self-hosted runner (one-off)
+
+CI runs on GitHub-hosted runners. To remove the old `infra-runner` stack from a
+server, run in this order, only after every repository builds on GitHub-hosted runners:
+
+```bash
+# 1. Reinstall the executor without the infra-runner release group
+ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml --check --diff
+ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml
+
+# 2. Remove controller, poller, job runners, egress chains, AppArmor profile,
+#    the 8080/tcp VPN rule and /home/ghrunner/infra-runner (idempotent)
+ansible-playbook -i inventory/hosts.yml playbooks/runner-decommission.yml --check
+ansible-playbook -i inventory/hosts.yml playbooks/runner-decommission.yml
+```
+
+Kata, `/etc/docker/daemon.json` and the `ghrunner` user are left in place.
 
 ### Setting up the GitHub App for private repos
 
@@ -338,48 +469,20 @@ This will:
 
 Caddy reloads its config gracefully on change — running connections are not dropped.
 
-### Prepared migration to infra-edge
-
-The live Caddy routes are prepared in `infra-edge` for `navidrome.uye.rocks`
-(public) and `filebrowser.uye.rocks`, `vault.uye.rocks`, `portainer.uye.rocks`
-(VPN `10.0.0.0/24` only). `navidromed.uye.rocks` is retired. Production NGINX
-uses host networking so the three loopback backends remain reachable and the
-VPN source address is preserved. The unfinished UYE Go Gateway site stays
-disabled in production.
-
-These playbooks do nothing until explicitly run. First publish and sign the
-`infra-edge` image in GitHub Actions, make its GHCR package public, and ensure
-the prepared code is on `infra-edge/main`. Then run:
+### infra-edge
 
 ```bash
 ansible-playbook -i inventory/hosts.yml playbooks/edge-prepare.yml
 ```
 
-This clones `infra-edge`, writes a private Certbot credential using the same
-Cloudflare DNS token as Caddy, issues the four-domain certificate via DNS-01,
-and schedules renewals. It leaves Caddy and the runner deployer untouched.
-The edge `.env` uses `/workspace-edge` Compose paths for the deployer container;
-the playbook passes host paths explicitly for certificate issuance. The file is
-`ghrunner:root` mode `0640`, readable by the deployer without granting access
-to other host users.
+This clones `infra-edge` to `/home/ghrunner/infra-edge`, writes a private Certbot
+credential using the same Cloudflare DNS token as Caddy, issues the four-domain
+certificate via DNS-01 and schedules a daily renewal cron. The signed NGINX
+image itself is deployed by the `uye_deploy` executor
+(`/etc/uye-deploy/compose/edge.yml`). While `/etc/infra-edge-active` exists,
+`site.yml` and `caddy.yml` do not restart Caddy.
 
-At the agreed maintenance window, run:
-
-```bash
-ansible-playbook -i inventory/hosts.yml playbooks/edge-cutover.yml
-```
-
-The cutover stops Caddy, appends the edge plugin to the runner's existing
-`COMPOSE_FILE`, and waits for deployer to verify and start the signed image.
-Failure automatically restores Caddy. After a successful cutover,
-`/etc/infra-edge-active` prevents `site.yml` and `caddy.yml` from restarting
-Caddy. To roll back later:
-
-```bash
-ansible-playbook -i inventory/hosts.yml playbooks/edge-rollback.yml
-```
-
-Verify HTTPS routing from VPN and a non-VPN client after cutover; the nginx
+Verify HTTPS routing from VPN and a non-VPN client after edge changes; the nginx
 container healthcheck alone does not prove that every backend answers.
 
 ### Key defaults (`roles/caddy/defaults/main.yml`)
@@ -770,125 +873,3 @@ sudo systemctl daemon-reload
 ```
 
 Then re-run the playbook.
-
----
-
-## Setting up the self-hosted GitHub Actions runner
-
-The `runner` role prepares a server to host [uye/infra-runner](https://github.com/uye-ltd/infra-runner) — a hardened, ephemeral GitHub Actions runner pool. Each CI job runs in a fresh container that is destroyed on completion. The deployer health endpoint is exposed only on the WireGuard VPN (`10.0.0.0/24`); no runner ports are public.
-
-### What the playbook does
-
-| Step | What happens |
-|---|---|
-| User | Creates the `ghrunner` service account and adds it to the `docker` group |
-| Docker | Preserves the installed Kata runtime registration in daemon.json; runner job networks request explicit subnets |
-| AppArmor | Installs and loads the `infra-runner` MAC profile from the cloned repo |
-| Egress | Enables `infra-runner-egress.service`, which reapplies the dedicated runner chains after Docker starts/restarts without replacing UFW |
-| Repository | Clones `https://github.com/uye-ltd/infra-runner.git` to `/home/ghrunner/infra-runner` |
-| `.env` | Templates GitHub App credentials and runner pool config as owner `ghrunner`, group `root`, mode `0640`; the controller generates and auto-refreshes its own installation tokens at runtime |
-| Compose override | Templates `docker-compose.override.yml` mounting the GitHub App private key read-only into the controller container |
-| UFW | Opens the deployer health port (`8080/tcp`) from the VPN subnet only |
-
-### Prerequisites
-
-The GitHub App (`git_github_app`) must be configured in `host_vars/<host>.yml` with the following **organization-level** permissions:
-
-| Permission | Level |
-|---|---|
-| Self-hosted runners | Read & write |
-| Members | Read |
-
-No PAT is required. The controller generates and refreshes its own short-lived installation tokens using the App credentials.
-
-> **GHCR packages must be public.** GitHub App installation tokens cannot authenticate to
-> GHCR regardless of the `Packages: Read` permission. The controller and deployer pull
-> images anonymously. If packages are private, use a classic PAT with `read:packages` as
-> `GITHUB_TOKEN` in `.env` instead.
-
-### Step 1 — Review host_vars
-
-`inventory/host_vars/uye-home.yml` already has the runner section pre-configured. Verify `git_github_app` is set (it is shared with the `git` role):
-
-```yaml
-git_github_app:
-  app_id: "123456"
-  installation_id: "78901234"
-  key_path: /path/to/github-app.pem
-```
-
-Override any pool defaults in the same file if needed (see `roles/runner/defaults/main.yml` for the full list):
-
-```yaml
-runner_desired_idle: "2"
-runner_memory: "6g"
-runner_kaniko_size: "2g"
-runner_runtime: "kata"  # set only after the server probe passes
-runner_cpus: "2"
-```
-
-### Step 2 — Run the playbook
-
-```bash
-# Dry-run first
-ansible-playbook -i inventory/hosts.yml playbooks/runner.yml --check --diff
-
-# Apply
-ansible-playbook -i inventory/hosts.yml playbooks/runner.yml
-```
-
-The playbook runs in two plays. Play 1 configures Docker; play 2 configures the runner. On an existing production host, review `docker compose config` before applying; the role updates its managed `.env` keys while preserving plugin-specific variables. Changes to `daemon.json` cause the Docker handler to restart Docker; use a maintenance window for those changes. The egress systemd unit itself can be updated without restarting Docker. For a targeted Kata setup and full probe on a server with the verified runner image already present, run `ansible-playbook -i inventory/hosts.yml playbooks/runner-kata.yml`; this targeted playbook leaves Docker and `.env` untouched.
-
-### Step 3 — Start the stack
-
-The playbook prepares the server but does not start the runner stack. Do this manually once as `ghrunner`:
-
-```bash
-ssh uye-home
-sudo -iu ghrunner
-cd ~/infra-runner
-docker compose build controller deployer   # build images locally on first deploy
-docker compose up -d
-```
-
-`controller` and `deployer` are built from source on the first deploy because no images exist in GHCR yet. After `docker compose up -d` the stack is running — stop here. The deployer takes over from this point: every push to `main` rebuilds and signs images, pushes them to GHCR, and the deployer applies updates automatically.
-
-Do **not** run `docker compose pull` manually after the first deploy — the images don't exist in GHCR yet and it will return `403 Forbidden`. Once CI has pushed at least one build, `docker compose pull` can be used to force an immediate update outside the normal poll cycle (packages must be public for this to work with GitHub App auth).
-
-### Step 4 — Verify
-
-```bash
-# From a machine on the WireGuard VPN:
-curl -s http://10.0.0.1:8080/health | jq .
-# → {"status":"ok","ts":"..."}
-
-# Controller logs (structured JSON):
-sudo -iu ghrunner
-docker compose -f ~/infra-runner/docker-compose.yml logs -f controller | jq -R '. as $line | try fromjson catch $line'
-```
-
-| Response | Meaning |
-|---|---|
-| `200 {"status":"ok"}` | Last poll cycle completed cleanly |
-| `503 {"status":"unhealthy"}` | Signature verification failed or `docker compose up` errored |
-
-### Required GitHub org setting
-
-**Settings → Actions → General → Fork pull request workflows →
-"Require approval for all outside collaborators"**
-
-This prevents PR workflows from unknown contributors from queuing at all.
-
-### Key defaults (`roles/runner/defaults/main.yml`)
-
-| Variable | Default | Description |
-|---|---|---|
-| `runner_user` | `ghrunner` | Dedicated service account |
-| `runner_repo_dest` | `/home/ghrunner/infra-runner` | Where the runner repo is cloned |
-| `runner_subnet` | `10.89.0.0/16` | Explicit job network range used by the egress policy |
-| `runner_vpn_subnet` | `10.0.0.0/24` | WireGuard VPN subnet; health port restricted to this |
-| `runner_health_port` | `8080` | Deployer health endpoint port |
-| `runner_desired_idle` | `2` | Warm idle runners kept ready |
-| `runner_memory` | `6g` | Memory limit per runner container |
-| `runner_cpus` | `2` | CPU limit per runner container |
-| `runner_apparmor_profile` | `infra-runner` | AppArmor profile name applied to every job container |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root-owned release reconciler. The poller has no command channel to it."""
+"""Root-owned release reconciler. It has no remote command channel."""
 import argparse
 import fcntl
 import json
@@ -16,8 +16,13 @@ CONFIG = Path("/etc/uye-deploy/targets.json")
 COMPOSE_DIR = Path("/etc/uye-deploy/compose")
 STATE = Path("/var/lib/uye-deploy")
 STATUS = Path("/run/uye-deploy/status.json")
+SECRETS_DIR = Path("/etc/uye-deploy/secrets")
+LIBEXEC = Path("/usr/local/libexec")
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+SECRET_FILE = re.compile(r"[a-z0-9][a-z0-9.-]*")
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/var/lib/uye-deploy", "LANG": "C"}
 
 
@@ -35,11 +40,21 @@ def trusted(path, is_dir=False):
         raise DeployError(f"wrong trusted path type: {path}")
 
 
-def run(args, input_text=None, extra_env=None):
+def secret_name(name):
+    """Secret names reach the docker compose process env; never let one steer Docker or Compose."""
+    if (not isinstance(name, str) or not SECRET_NAME.fullmatch(name) or name in ENV
+            or name.startswith(("DOCKER_", "COMPOSE_", "BUILDKIT_"))):
+        raise DeployError("invalid secret name")
+    return name
+
+
+def run(args, input_text=None, extra_env=None, allowed_env=()):
     clean_env = dict(ENV)
     if extra_env:
-        if set(extra_env) != {"POSTGRES_PASSWORD"}:
+        if not set(extra_env) <= set(allowed_env):
             raise DeployError("unexpected executor environment")
+        for name in extra_env:
+            secret_name(name)
         clean_env.update(extra_env)
     try:
         result = subprocess.run(args, input=input_text, text=True, capture_output=True,
@@ -76,6 +91,29 @@ def atomic_write(path, data, mode=0o600):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def secret_path(value):
+    if not isinstance(value, str):
+        raise DeployError("invalid secret path")
+    path = Path(value)
+    if path.parent != SECRETS_DIR or not SECRET_FILE.fullmatch(path.name):
+        raise DeployError("secret outside trusted directory")
+    return path
+
+
+def read_secret(path):
+    trusted(path)
+    value = path.read_text(encoding="utf-8").strip()
+    if not HEX64.fullmatch(value):
+        raise DeployError(f"invalid secret file: {path.name}")
+    return value
+
+
+def image_secrets(item):
+    """Declared secrets for one image: {ENV_NAME: value}, validated before any process starts."""
+    return {secret_name(name): read_secret(secret_path(value))
+            for name, value in item.get("secrets", {}).items()}
 
 
 def read_json(path):
@@ -143,6 +181,12 @@ def allowlist():
                 if not str(manifest).startswith("/etc/uye-deploy/compose/"):
                     raise DeployError("manifest outside trusted directory")
                 trusted(manifest)
+            declared = item.get("secrets", {})
+            if not isinstance(declared, dict):
+                raise DeployError("invalid secrets declaration")
+            for name, value in declared.items():
+                secret_name(name)
+                secret_path(value)
     return groups
 
 
@@ -199,23 +243,16 @@ def deploy(item, release_digest, image_id, rollback=None):
     argv = ["docker", "compose", "--project-name", item["project"],
             "--project-directory", str(COMPOSE_DIR), "-f", str(rendered),
             "up", "-d", "--no-deps", "--no-build", "--pull", "never", item["service"]]
-    extra_env = None
-    if item["project"] == "infra-postgres":
-        secret = Path("/etc/uye-deploy/secrets/postgres-superuser")
-        trusted(secret)
-        password = secret.read_text(encoding="utf-8").strip()
-        if not re.fullmatch(r"[0-9a-f]{64}", password):
-            raise DeployError("invalid Postgres secret")
-        extra_env = {"POSTGRES_PASSWORD": password}
+    extra_env = image_secrets(item)
     try:
-        run(argv, extra_env=extra_env)
+        run(argv, extra_env=extra_env, allowed_env=extra_env)
         healthy(item, image_id)
     except DeployError:
         if rollback:
             old_digest, old_id = rollback
             atomic_write(rendered, template.replace("__UYE_VERIFIED_IMAGE__", f"{item['repo']}@{old_digest}"))
             try:
-                run(argv, extra_env=extra_env)
+                run(argv, extra_env=extra_env, allowed_env=extra_env)
                 healthy(item, old_id)
             except DeployError as exc:
                 raise DeployError("update failed; signed rollback also failed") from exc
@@ -241,27 +278,30 @@ def previous_image(item, identity):
     return old, image_id
 
 
-def vault_sync():
-    token_path = Path("/etc/uye-deploy/secrets/vault-token")
-    trusted(token_path)
-    token = token_path.read_text(encoding="utf-8").strip()
-    if not token or "\n" in token:
-        raise DeployError("invalid Vault token file")
-    cli = "hashicorp/vault@sha256:74a4ab138ab5d64725e89cd9a9c73f7040c7fe49e98b71697b275ca9a69919df"
-    run(["docker", "pull", cli])
-    script = ('IFS= read -r VAULT_TOKEN; export VAULT_TOKEN; '
-              'for f in /policies/*.hcl; do [ -f "$f" ] || continue; '
-              'name=$(basename "$f" .hcl); vault policy write "$name" "$f" || exit 1; done')
-    run(["docker", "run", "--rm", "-i", "--pull", "never", "--read-only",
-         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-         "--network", "vault-net", "-e", "VAULT_ADDR=http://vault:8200",
-         "-v", "/etc/uye-deploy/vault-policies:/policies:ro",
-         "--entrypoint", "/bin/sh", cli, "-ec", script], token + "\n")
-
-
 def postgres_provision():
     run(["/usr/sbin/runuser", "-u", "uye-postgres-provision", "--",
          "/usr/local/libexec/uye-postgres-provision"])
+
+
+def sync_users(helper):
+    """Run a root-owned user sync helper; its stderr carries only fixed, secret-free messages."""
+    path = LIBEXEC / helper
+    trusted(path)
+    try:
+        result = subprocess.run([str(path)], text=True, capture_output=True, env=dict(ENV), timeout=600)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise DeployError(f"{helper} unavailable or timed out") from exc
+    if result.returncode:
+        lines = [line for line in result.stderr.splitlines() if line.strip()]
+        detail = re.sub(r"[^\x20-\x7e]", "?", lines[-1])[:200] if lines else f"exit {result.returncode}"
+        raise DeployError(detail)
+
+
+# Hooks that run after a release is accepted. A failure is reported, never rolled back.
+SYNC_HOOKS = {
+    "infra-mongodb": "uye-mongodb-sync",
+    "infra-rabbitmq": "uye-rabbitmq-sync",
+}
 
 
 def reconcile(group, check=False):
@@ -305,13 +345,8 @@ def reconcile(group, check=False):
                 rollback = previous_image(item, identity)
                 deploy(item, digests[item["key"]], ids[item["key"]], rollback)
                 applied.append((item, rollback))
-        if group["name"] == "infra-vault":
-            vault_sync()
-        elif group["name"] == "infra-postgres":
+        if group["name"] == "infra-postgres":
             postgres_provision()
-        for item in group["images"]:
-            if "local_tag" in item:
-                run(["docker", "tag", f"{item['repo']}@{digests[item['key']]}", item["local_tag"]])
     except DeployError as exc:
         rollback_failed = False
         for item, rollback in reversed(applied):
@@ -325,6 +360,11 @@ def reconcile(group, check=False):
             raise DeployError("release failed; signed group rollback incomplete") from exc
         raise
     atomic_write(state_file, json.dumps({"sha": release, "digests": digests, "accepted_at": int(time.time())}) + "\n")
+    if group["name"] in SYNC_HOOKS:
+        try:
+            sync_users(SYNC_HOOKS[group["name"]])
+        except DeployError as exc:
+            return {"sha": release, "digests": digests, "result": "error", "reason": f"user sync failed: {exc}"}
     return {"sha": release, "digests": digests, "result": "ok"}
 
 

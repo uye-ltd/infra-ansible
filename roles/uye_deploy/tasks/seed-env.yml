@@ -1,0 +1,52 @@
+---
+# Root-owned 0600 env-style secret file, created once. Missing password keys get a fresh
+# `openssl rand -hex 32`; existing values are never changed. Inputs:
+#   uye_deploy_secret_env_path   absolute path under /etc/uye-deploy/secrets
+#   uye_deploy_secret_env_keys   password keys (KEY=<hex64>)
+#   uye_deploy_secret_env_fixed  optional {KEY: value} non-secret lines, added only when absent
+- name: Check env secret file {{ uye_deploy_secret_env_path | basename }}
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_secret_env_path }}"
+  register: uye_deploy_secret_env_stat
+
+- name: Create env secret file once
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ uye_deploy_secret_env_path }}"
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when: not uye_deploy_secret_env_stat.stat.exists
+
+- name: Read env secret file
+  ansible.builtin.slurp:
+    src: "{{ uye_deploy_secret_env_path }}"
+  register: uye_deploy_secret_env_raw
+  when: uye_deploy_secret_env_stat.stat.exists or not ansible_check_mode
+  no_log: true
+
+- name: Decode env secret file
+  ansible.builtin.set_fact:
+    uye_deploy_secret_env_text: "{{ uye_deploy_secret_env_raw.content | default('') | b64decode }}"
+  no_log: true
+
+- name: Add missing fixed entries
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_secret_env_path }}"
+    line: "{{ item.key }}={{ item.value }}"
+    insertbefore: BOF
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uye_deploy_secret_env_fixed | default({}) | dict2items }}"
+  when: uye_deploy_secret_env_text | regex_findall('(?m)^' + item.key + '=') | length == 0
+
+- name: Seed missing passwords
+  ansible.builtin.include_tasks: seed-password.yml
+  vars:
+    uye_deploy_secret_env_content: "{{ uye_deploy_secret_env_text }}"
+  loop: "{{ uye_deploy_secret_env_keys }}"
+  loop_control:
+    loop_var: uye_deploy_password_key

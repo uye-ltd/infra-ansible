@@ -1,0 +1,23 @@
+---
+- name: Install MongoDB user spec snapshots
+  ansible.builtin.include_tasks: snapshot.yml
+  vars:
+    uye_deploy_snapshot_src: "{{ playbook_dir }}/../../infra-mongodb/mongodb/users"
+    uye_deploy_snapshot_dest: /etc/uye-deploy/mongodb/users
+    uye_deploy_snapshot_pattern: '*.json'
+
+- name: Seed MongoDB root credentials once
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: /etc/uye-deploy/secrets/mongodb.env
+    uye_deploy_secret_env_fixed: {MONGO_ROOT_USERNAME: root}
+    uye_deploy_secret_env_keys: [MONGO_ROOT_PASSWORD]
+
+- name: Seed passwords for declared MongoDB users
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: /etc/uye-deploy/secrets/mongodb-users.env
+    uye_deploy_secret_env_keys: >-
+      {{ lookup('ansible.builtin.fileglob', playbook_dir + '/../../infra-mongodb/mongodb/users/*.json', wantlist=True)
+         | map('basename') | map('regex_replace', '\.json$', '') | map('replace', '-', '_') | map('upper')
+         | map('regex_replace', '^', 'MONGO_USER_') | list }}

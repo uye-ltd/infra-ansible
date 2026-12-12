@@ -1,0 +1,27 @@
+---
+# Single-value root 0600 secret file (one hex64 line), generated once and never overwritten.
+# Input: uye_deploy_secret_file.
+- name: Check secret file {{ uye_deploy_secret_file | basename }}
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_secret_file }}"
+  register: uye_deploy_secret_file_stat
+
+- name: Generate missing secret value
+  ansible.builtin.command:
+    argv: [openssl, rand, -hex, '32']
+  register: uye_deploy_secret_file_value
+  when: not uye_deploy_secret_file_stat.stat.exists
+  changed_when: true
+  check_mode: false
+  no_log: true
+
+- name: Create secret file once
+  ansible.builtin.copy:
+    content: "{{ uye_deploy_secret_file_value.stdout }}\n"
+    dest: "{{ uye_deploy_secret_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when: not uye_deploy_secret_file_stat.stat.exists
+  no_log: true

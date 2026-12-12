@@ -1,0 +1,300 @@
+---
+# One-off, idempotent removal of the retired self-hosted runner stack
+# (controller, ephemeral job runners, uye-deployer poller, egress policy,
+# AppArmor profile, VPN rule for :8080 and the server checkout).
+#
+# Run only after:
+#   1. every repository builds on GitHub-hosted runners, and
+#   2. playbooks/uye-deploy.yml has reinstalled the executor without the
+#      infra-runner release group.
+#
+# Kata, /etc/docker/daemon.json and the ghrunner user (infra-edge, infra-vault)
+# are intentionally left alone: changing daemon.json requires a Docker restart.
+- name: Decommission the self-hosted runner stack
+  hosts: servers
+  become: true
+  vars:
+    decom_project: infra-runner
+    decom_checkout: /home/ghrunner/infra-runner
+    decom_images:
+      - ghcr.io/uye-ltd/infra-runner
+      - ghcr.io/uye-ltd/infra-runner-controller
+      - ghcr.io/uye-ltd/uye-deployer
+    decom_chains: [INFRA-RUNNER-FWD, INFRA-RUNNER-IN]
+    decom_apparmor_profile: infra-runner
+    decom_egress_unit: infra-runner-egress.service
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+  tasks:
+    # ── 1. Preflight ──────────────────────────────────────────────────────────
+    - name: Read executor allowlist
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: decom_targets
+
+    - name: Require executor reinstalled without the infra-runner group
+      ansible.builtin.assert:
+        that:
+          - >-
+            (decom_targets.content | b64decode | from_json).groups
+            | selectattr('name', 'equalto', decom_project) | list | length == 0
+        fail_msg: /etc/uye-deploy/targets.json still lists infra-runner; run playbooks/uye-deploy.yml first
+
+    - name: Probe executor service state
+      ansible.builtin.command:
+        argv: [systemctl, is-active, uye-deploy.service]
+      register: decom_executor_state
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require executor idle
+      ansible.builtin.assert:
+        that:
+          - decom_executor_state.stdout | trim not in ['active', 'activating', 'reloading', 'deactivating']
+        fail_msg: uye-deploy.service is running; retry after it finishes
+
+    - name: Require every remaining release group to verify
+      ansible.builtin.command:
+        argv: [/usr/local/libexec/uye-deploy, --check]
+      changed_when: false
+      check_mode: false
+
+    # ── 2. Stop controller, poller and job runners ────────────────────────────
+    - name: List infra-runner Compose containers
+      ansible.builtin.command:
+        argv: [docker, ps, -aq, --filter, "label=com.docker.compose.project={{ decom_project }}"]
+      register: decom_project_containers
+      changed_when: false
+      check_mode: false
+
+    # A graceful stop lets the controller deregister its idle runners from GitHub.
+    - name: Stop infra-runner Compose containers gracefully
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'stop', '--time', '90'] + decom_project_containers.stdout_lines }}"
+      changed_when: true
+      when: decom_project_containers.stdout_lines | length > 0
+
+    - name: Remove infra-runner Compose containers
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'rm', '-f'] + decom_project_containers.stdout_lines }}"
+      changed_when: true
+      when: decom_project_containers.stdout_lines | length > 0
+
+    - name: List ephemeral job runner containers
+      ansible.builtin.command:
+        argv: [docker, ps, -aq, --filter, label=runner-managed=true]
+      register: decom_job_containers
+      changed_when: false
+      check_mode: false
+
+    - name: Remove ephemeral job runner containers
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'rm', '-f'] + decom_job_containers.stdout_lines }}"
+      changed_when: true
+      when: decom_job_containers.stdout_lines | length > 0
+
+    # ── 3. Docker networks, volumes and images ────────────────────────────────
+    # Job networks are selected by the controller's label and name, never by
+    # subnet: docker_address_pools hands out the same 10.89.0.0/16 range to
+    # unrelated networks (e.g. postgres-net).
+    - name: List infra-runner networks
+      ansible.builtin.command:
+        argv: [docker, network, ls, --filter, "{{ item }}", --format, "{% raw %}{{.Name}}{% endraw %}"]
+      loop:
+        - "label=com.docker.compose.project={{ decom_project }}"
+        - label=runner-managed=true
+        - "name={{ decom_project }}_"
+      register: decom_network_ls
+      changed_when: false
+      check_mode: false
+
+    - name: Remove infra-runner networks
+      ansible.builtin.command:
+        argv: [docker, network, rm, "{{ item }}"]
+      loop: >-
+        {{ decom_network_ls.results | map(attribute='stdout_lines') | flatten | unique
+           | select('match', '^(' ~ decom_project ~ '_|runner-net-)') | list }}
+      register: decom_network_rm
+      changed_when: decom_network_rm.rc == 0
+      failed_when: decom_network_rm.rc != 0 and 'not found' not in decom_network_rm.stderr
+
+    - name: List infra-runner Compose volumes
+      ansible.builtin.command:
+        argv: [docker, volume, ls, -q, --filter, "label=com.docker.compose.project={{ decom_project }}"]
+      register: decom_volumes
+      changed_when: false
+      check_mode: false
+
+    - name: Remove infra-runner Compose volumes
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'volume', 'rm'] + decom_volumes.stdout_lines }}"
+      changed_when: true
+      when: decom_volumes.stdout_lines | length > 0
+
+    - name: List runner, controller and poller images (all tags and digests)
+      ansible.builtin.command:
+        argv: [docker, image, ls, -q, --no-trunc, "{{ item }}"]
+      loop: "{{ decom_images }}"
+      register: decom_image_ls
+      changed_when: false
+      check_mode: false
+
+    - name: Remove runner, controller and poller images
+      ansible.builtin.command:
+        argv: [docker, image, rm, -f, "{{ item }}"]
+      loop: "{{ decom_image_ls.results | map(attribute='stdout_lines') | flatten | unique | list }}"
+      register: decom_image_rm
+      changed_when: decom_image_rm.rc == 0
+      failed_when: decom_image_rm.rc != 0 and 'No such image' not in decom_image_rm.stderr
+
+    # ── 4. Egress policy ──────────────────────────────────────────────────────
+    - name: Check egress policy unit
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ decom_egress_unit }}"
+      register: decom_egress_unit_file
+
+    - name: Stop and disable egress policy unit
+      ansible.builtin.systemd_service:
+        name: "{{ decom_egress_unit }}"
+        state: stopped
+        enabled: false
+      when: decom_egress_unit_file.stat.exists
+
+    - name: Remove egress policy unit, its enablement link and policy code
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/etc/systemd/system/{{ decom_egress_unit }}"
+        - "/etc/systemd/system/docker.service.wants/{{ decom_egress_unit }}"
+        - /usr/local/libexec/infra-runner-egress-policy
+      notify: Reload systemd
+
+    - name: Read IPv4 filter rules
+      ansible.builtin.command:
+        argv: [iptables, -w, -S]
+      register: decom_iptables
+      changed_when: false
+      check_mode: false
+
+    # Stopping the oneshot unit does not remove its rules. Delete every jump
+    # (duplicates included), then flush and delete both chains.
+    - name: Remove runner egress chains and their jumps
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          while iptables -w -D DOCKER-USER -j INFRA-RUNNER-FWD 2>/dev/null; do :; done
+          while iptables -w -D INPUT -j INFRA-RUNNER-IN 2>/dev/null; do :; done
+          for chain in {{ decom_chains | join(' ') }}; do
+            if iptables -w -S "$chain" >/dev/null 2>&1; then
+              iptables -w -F "$chain"
+              iptables -w -X "$chain"
+            fi
+          done
+      changed_when: true
+      when: decom_iptables.stdout is search('INFRA-RUNNER-')
+
+    # ── 5. AppArmor ───────────────────────────────────────────────────────────
+    - name: Check whether the runner AppArmor profile is loaded
+      ansible.builtin.command:
+        argv: [grep, -q, "^{{ decom_apparmor_profile }} ", /sys/kernel/security/apparmor/profiles]
+      register: decom_apparmor_loaded
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Unload the runner AppArmor profile
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          if [ -f /etc/apparmor.d/{{ decom_apparmor_profile }} ]; then
+            apparmor_parser -R /etc/apparmor.d/{{ decom_apparmor_profile }}
+          else
+            printf '%s' '{{ decom_apparmor_profile }}' > /sys/kernel/security/apparmor/.remove
+          fi
+      changed_when: true
+      when: decom_apparmor_loaded.rc == 0
+
+    - name: Find cached runner AppArmor profiles
+      ansible.builtin.find:
+        paths: /var/cache/apparmor
+        patterns: "{{ decom_apparmor_profile }}"
+        recurse: true
+      register: decom_apparmor_cache
+
+    - name: Remove runner AppArmor profile source and cache
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ ['/etc/apparmor.d/' ~ decom_apparmor_profile] + (decom_apparmor_cache.files | map(attribute='path') | list) }}"
+
+    # ── 6. UFW ────────────────────────────────────────────────────────────────
+    - name: Remove VPN rule for the retired deployer health endpoint
+      community.general.ufw:
+        rule: allow
+        direction: in
+        proto: tcp
+        port: "8080"
+        src: 10.0.0.0/24
+        delete: true
+
+    # ── 7. Files ──────────────────────────────────────────────────────────────
+    - name: Find rendered infra-runner Compose files
+      ansible.builtin.find:
+        paths: /var/lib/uye-deploy/rendered
+        patterns: "{{ decom_project }}-*.yml"
+      register: decom_rendered
+
+    - name: Remove retired executor inputs, runner checkout and App key
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ [
+             '/etc/uye-deploy/compose/controller.yml',
+             '/etc/uye-deploy/compose/poller.yml',
+             '/etc/uye-deploy/poller-targets.json',
+             '/etc/uye-deploy/secrets/controller.env',
+             '/etc/uye-deploy/secrets/github-app.pem',
+             '/etc/uye-deploy/runner-profile.json',
+             '/var/lib/uye-deploy/' ~ decom_project ~ '.json',
+             decom_checkout,
+             '/home/ghrunner/.ssh/github-app.pem',
+           ] + (decom_rendered.files | map(attribute='path') | list) }}
+
+    # ── 9. Verification ───────────────────────────────────────────────────────
+    - name: Verify remaining release groups after decommission
+      ansible.builtin.command:
+        argv: [/usr/local/libexec/uye-deploy, --check]
+      changed_when: false
+      check_mode: false
+
+    - name: Collect post-decommission state
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [docker, ps, -aq, --filter, "label=com.docker.compose.project={{ decom_project }}"]
+        - [docker, ps, -aq, --filter, label=runner-managed=true]
+        - [iptables, -w, -S]
+        - [ss, -Hltn, "sport = :8080"]
+      register: decom_after
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+
+    - name: Assert no runner containers, chains or listener on 8080 remain
+      ansible.builtin.assert:
+        that:
+          - decom_after.results[0].stdout | length == 0
+          - decom_after.results[1].stdout | length == 0
+          - decom_after.results[2].stdout is not search('INFRA-RUNNER-')
+          - decom_after.results[3].stdout | length == 0
+        fail_msg: Runner resources remain; inspect containers, iptables and listeners on :8080
+      when: not ansible_check_mode

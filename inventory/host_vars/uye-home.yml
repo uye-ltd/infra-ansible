@@ -15,12 +15,12 @@ caddy_cloudflare_api_token: >-
          | default('', true)
          | regex_findall('(?m)^CLOUDFLARE_API_TOKEN=(.+)$')
          | join('')) }}
-# navidrome stays public; the other three are VPN-only (403 for non-10.0.0.0/24).
+# navidrome stays public; the others are VPN-only (403 for non-10.0.0.0/24).
 caddy_sites_config: |
   navidrome.uye.rocks {
     reverse_proxy localhost:4533
   }
-  
+
   navidromed.uye.rocks {
     reverse_proxy localhost:4533
   }
@@ -30,13 +30,7 @@ caddy_sites_config: |
     respond @notvpn 403
     reverse_proxy localhost:3001
   }
-  
-  vault.uye.rocks {
-    @notvpn not remote_ip 10.0.0.0/24
-    respond @notvpn 403
-    reverse_proxy localhost:8200
-  }
-  
+
   portainer.uye.rocks {
     @notvpn not remote_ip 10.0.0.0/24
     respond @notvpn 403
@@ -101,16 +95,16 @@ git_repos:
     version: main
     user: rwrotson
 
-# runner
-runner_github_org: uye-ltd
-runner_github_repo: infra-runner
-runner_runtime: kata
-runner_github_token: >-
-  {{ lookup('env', 'RUNNER_GITHUB_TOKEN')
-     or (lookup('ansible.builtin.file', inventory_dir + '/../.env', errors='ignore')
-         | default('', true)
-         | regex_findall('(?m)^RUNNER_GITHUB_TOKEN=(.+)$')
-         | join('')) }}
+# uye_deploy (signed release executor)
+uye_deploy_github_org: uye-ltd
+# Keep the timer running and every release group in targets.json on uye-deploy.yml
+# reruns. playbooks/postgres.yml overrides the timer to stopped during install.
+uye_deploy_timer_enabled: true
+uye_deploy_postgres_enabled: true
+uye_deploy_observability_enabled: true
+uye_deploy_telemetry_enabled: true
+uye_deploy_mongodb_enabled: true
+uye_deploy_rabbitmq_enabled: true
 
 # storage
 storage_mounts:

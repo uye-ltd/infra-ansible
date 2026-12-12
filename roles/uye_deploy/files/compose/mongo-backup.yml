@@ -1,0 +1,25 @@
+services:
+  # Executor-managed. mongod itself is started and upgraded only by playbooks/mongodb.yml,
+  # with the digest the executor accepted for this service.
+  mongo-backup:
+    image: __UYE_VERIFIED_IMAGE__
+    container_name: mongo-backup
+    entrypoint: ["/usr/local/bin/backup.sh"]
+    restart: unless-stopped
+    # MONGO_ROOT_USERNAME / MONGO_ROOT_PASSWORD; backup.sh moves the password to a mode-0600
+    # mongodump --config file so it never reaches argv.
+    env_file: /etc/uye-deploy/secrets/mongodb.env
+    environment:
+      MONGO_HOST: mongodb:27017
+      BACKUP_INTERVAL_SECONDS: "86400"
+      BACKUP_RETENTION_DAYS: "7"
+    volumes: [mongo-backups:/backups]
+    networks: [mongo-net]
+volumes:
+  mongo-backups:
+    external: true
+    name: infra-mongodb_mongo-backups
+networks:
+  mongo-net:
+    external: true
+    name: mongo-net
