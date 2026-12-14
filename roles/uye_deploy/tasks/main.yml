@@ -55,16 +55,6 @@
     - uye-mongodb-sync
     - uye-rabbitmq-sync
 
-# Vault is retired: the executor no longer manages vault-unseal or writes policies.
-# Vault data, keys and /etc/uye-deploy/secrets/vault-* stay (see playbooks/vault-retire.yml).
-- name: Remove retired Vault executor inputs
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /etc/uye-deploy/compose/vault-unseal.yml
-    - /etc/uye-deploy/vault-policies
-
 - name: Select enabled release groups
   ansible.builtin.set_fact:
     uye_deploy_active_groups: >-

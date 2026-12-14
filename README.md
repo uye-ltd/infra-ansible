@@ -350,19 +350,6 @@ Order: merge `infra-postgres/postgres/tenants/uyepress.conf` and run `postgres.y
 `uyepress.yml` (it reruns the Postgres release so the tenant is provisioned, then applies
 uyepress and requires `ok`). infra-edge proxies `press.uye.rocks` to `127.0.0.1:8012`.
 
-### Retiring Vault (one-off)
-
-Nothing reads Vault any more. After `uye-deploy.yml` has removed the infra-vault group,
-`playbooks/vault-retire.yml` stops and removes the `vault` and `vault-unseal` containers and
-removes `vault-net` when nothing is attached. It keeps the volumes
-`infra-vault_vault-data` and `infra-vault_vault-logs`, `/etc/uye-deploy/secrets/vault-*`
-and `/home/ghrunner/infra-vault`, so Vault can be restored.
-
-```bash
-ansible-playbook -i inventory/hosts.yml playbooks/vault-retire.yml --check
-ansible-playbook -i inventory/hosts.yml playbooks/vault-retire.yml
-```
-
 ### Retiring the self-hosted runner (one-off)
 
 CI runs on GitHub-hosted runners. To remove the old `infra-runner` stack from a
