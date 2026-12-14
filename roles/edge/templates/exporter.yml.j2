@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+services:
+  nginx-exporter:
+    image: {{ edge_exporter_image }}
+    network_mode: host
+    command:
+      - --nginx.scrape-uri=http://127.0.0.1/nginx-status
+      - --web.listen-address=127.0.0.1:9113
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

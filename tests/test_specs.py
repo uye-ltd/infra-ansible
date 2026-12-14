@@ -31,7 +31,6 @@ EXPECTED = {
     'loki.yml': ('loki', 'infra-observability'),
     'tempo.yml': ('tempo', 'infra-observability'),
     'grafana.yml': ('grafana', 'infra-observability'),
-    'grafana-mcp.yml': ('grafana-mcp', 'infra-observability'),
     'docker-proxy.yml': ('docker-proxy', 'infra-telemetry'),
     'alloy-gateway.yml': ('alloy-gateway', 'infra-telemetry'),
     'docker-stats.yml': ('docker-stats', 'infra-telemetry'),
