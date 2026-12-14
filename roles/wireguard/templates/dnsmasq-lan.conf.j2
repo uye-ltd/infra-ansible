@@ -1,0 +1,9 @@
+# LAN DNS resolver — managed by Ansible.
+bind-dynamic
+listen-address={{ wireguard_lan_dns_address }}
+server={{ wireguard_lan_dns_upstream }}
+no-resolv
+no-hosts
+{% for name in wireguard_dnsmasq_internal_names %}
+host-record={{ name }},{{ wireguard_lan_dns_address }}
+{% endfor %}

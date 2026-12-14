@@ -11,6 +11,7 @@
     owner: root
     group: root
     mode: "0644"
+    validate: "dnsmasq --test --conf-file=%s"
   notify: Restart dnsmasq
 
 - name: Enable and start dnsmasq
@@ -18,3 +19,7 @@
     name: dnsmasq
     state: started
     enabled: true
+
+- name: Configure optional LAN DNS resolver
+  ansible.builtin.include_tasks: dnsmasq-lan.yml
+  when: wireguard_lan_dns_enabled | bool

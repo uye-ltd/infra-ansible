@@ -9,3 +9,10 @@
   ansible.builtin.service:
     name: dnsmasq
     state: restarted
+
+- name: Restart LAN dnsmasq
+  ansible.builtin.systemd:
+    name: dnsmasq-lan
+    daemon_reload: true
+    state: restarted
+  when: not ansible_check_mode

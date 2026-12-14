@@ -88,6 +88,9 @@
   tags: [wireguard]
 
 - name: Configure dnsmasq for VPN clients
-  ansible.builtin.include_tasks: dnsmasq.yml
+  ansible.builtin.include_tasks:
+    file: dnsmasq.yml
+    apply:
+      tags: [dns]
   when: wireguard_dnsmasq_enabled | bool
   tags: [wireguard, dns]

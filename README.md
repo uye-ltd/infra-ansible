@@ -572,7 +572,7 @@ The mount directory is created if it doesn't exist. `state: mounted` both mounts
 
 ## Setting up WireGuard VPN
 
-Road-warrior setup: connect a MacBook or Android phone to the home network from anywhere. The server at `homeserver.uye.rocks` (`192.168.1.15`) acts as the VPN gateway. Clients get a tunnel IP in `10.0.0.0/24` and can reach the entire home LAN (`192.168.1.0/24`). DNS is handled by `dnsmasq` running on the server, forwarding to the home router at `192.168.1.1`.
+Road-warrior setup: connect a MacBook or Android phone to the home network from anywhere. The server at `homeserver.uye.rocks` (`192.168.1.15`) acts as the VPN gateway. Clients get a tunnel IP in `10.0.0.0/24` and can reach the entire home LAN (`192.168.1.0/24`). The VPN resolver at `10.0.0.1` points `grafana.uye.rocks`, `filebrowser.uye.rocks` and `portainer.uye.rocks` to that tunnel address. The optional LAN resolver at `192.168.1.15` points the same names to the LAN address. Both forward other queries, including `vpn.uye.rocks`, to public DNS.
 
 ### Architecture
 
@@ -665,7 +665,7 @@ This will:
 7. Apply iptables FORWARD (accept from `wg0`) and MASQUERADE (NAT outbound on LAN interface) rules explicitly — these survive UFW resets independently of PostUp
 8. Write `/etc/wireguard/wg0.conf` with your peers and NAT rules
 9. Clear any previous service failure state, then enable and start `wg-quick@wg0`
-10. Configure `dnsmasq` to listen on `10.0.0.1:53`, forwarding DNS to `192.168.1.1`
+10. Configure VPN DNS on `10.0.0.1:53` and, when `wireguard_lan_dns_enabled` is set, a separate LAN DNS listener and source-restricted UFW rule for `192.168.1.15:53`. To apply only DNS tasks, use `--tags dns`.
 
 Verify on the server after the playbook finishes:
 
@@ -713,7 +713,7 @@ ping 10.0.0.1
 ping 192.168.1.1
 
 # Confirm DNS resolves through the tunnel
-dig +short homeserver.uye.rocks @10.0.0.1
+dig +short grafana.uye.rocks @10.0.0.1
 ```
 
 ### Step 5 — Connect from Android
@@ -902,7 +902,7 @@ brew install wireguard-tools
 
 **Re-running `wireguard.yml` shows no changes but dnsmasq isn't forwarding**
 
-Check upstream DNS reachability from the server: `dig @192.168.1.1 google.com`. If the home router isn't responding to DNS, adjust `wireguard_upstream_dns` in `inventory/host_vars/uye-home.yml`.
+Check upstream DNS reachability from the server: `dig @8.8.8.8 vpn.uye.rocks`. The VPN and LAN upstreams are set by `wireguard_upstream_dns` and `wireguard_lan_dns_upstream`.
 
 **`wireguard.yml` fails with "Could not find the requested service wg-quick@wg0"**
 

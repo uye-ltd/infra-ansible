@@ -21,6 +21,15 @@ wireguard_dnsmasq_internal_domains: []
 # WireGuard endpoint hostname, which must always resolve to the public IP.
 wireguard_dnsmasq_public_names: []
 
+# Exact hostnames for split DNS on the WireGuard interface.
+wireguard_dnsmasq_internal_names: []
+
+# Optional separate resolver for LAN clients whose router cannot serve local names.
+wireguard_lan_dns_enabled: false
+wireguard_lan_dns_address: ""
+wireguard_lan_dns_subnet: ""
+wireguard_lan_dns_upstream: "8.8.8.8"
+
 # List of peer definitions.
 # - name: laptop
 #   public_key: "..."

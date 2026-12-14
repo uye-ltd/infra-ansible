@@ -1,0 +1,10 @@
+[Unit]
+Description=dnsmasq LAN DNS resolver
+After=network.target
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/dnsmasq-lan.conf
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

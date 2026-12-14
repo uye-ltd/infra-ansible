@@ -1,0 +1,43 @@
+---
+- name: Validate LAN DNS settings
+  ansible.builtin.assert:
+    that:
+      - wireguard_lan_dns_address | length > 0
+      - wireguard_lan_dns_subnet | length > 0
+      - wireguard_lan_dns_upstream not in [wireguard_lan_dns_address, wireguard_address.split('/')[0]]
+
+- name: Deploy LAN dnsmasq config
+  ansible.builtin.template:
+    src: dnsmasq-lan.conf.j2
+    dest: /etc/dnsmasq-lan.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "dnsmasq --test --conf-file=%s"
+  notify: Restart LAN dnsmasq
+
+- name: Allow DNS from LAN clients
+  community.general.ufw:
+    rule: allow
+    port: "53"
+    proto: any
+    src: "{{ wireguard_lan_dns_subnet }}"
+    dest: "{{ wireguard_lan_dns_address }}"
+    comment: DNS for LAN clients
+
+- name: Install LAN dnsmasq systemd unit
+  ansible.builtin.copy:
+    src: dnsmasq-lan.service
+    dest: /etc/systemd/system/dnsmasq-lan.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart LAN dnsmasq
+
+- name: Enable and start LAN dnsmasq
+  ansible.builtin.systemd:
+    name: dnsmasq-lan
+    daemon_reload: true
+    state: started
+    enabled: true
+  when: not ansible_check_mode
