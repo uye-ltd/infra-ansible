@@ -31,8 +31,7 @@ ansible-lint playbooks/<name>.yml
 | `bootstrap.yml` | common, users, ufw | |
 | `docker.yml` | docker | |
 | `git.yml` | git | |
-| `caddy.yml` | caddy | |
-| `edge-prepare.yml` | edge | Clone/configure edge and issue DNS-01 certificate; keeps Caddy live |
+| `edge-prepare.yml` | edge | Clone/configure edge and issue DNS-01 certificate |
 | `storage.yml` | storage | |
 | `keygen.yml` | _(localhost only)_ | Run once before `wireguard.yml` — generates keypairs, writes `secrets/wireguard.yml` and `secrets/clients/*.conf` |
 | `wireguard.yml` | ufw, wireguard | Requires `secrets/wireguard.yml` (produced by `keygen.yml`) |
@@ -46,7 +45,7 @@ ansible-lint playbooks/<name>.yml
 | `uyepress.yml` | uye_deploy | Volume/networks, `/etc/uye-deploy/secrets/uyepress.env` (tenant DSNs, session secret once, `-e uyepress_admin_password_hash=...`, `-e @file` with `uyepress_app_env`), tenant provision, signed uyepress release. Run after `postgres.yml` with the uyepress tenant merged |
 | `runner-decommission.yml` | _(tasks only)_ | One-off, idempotent removal of the retired self-hosted runner stack. Run once, after `uye-deploy.yml` and after every repo builds on GitHub-hosted runners |
 | `vault-retire.yml` | _(tasks only)_ | One-off, idempotent: stop/remove infra-vault containers and empty `vault-net`; keeps volumes, keys and checkout. Run after `uye-deploy.yml` |
-| `site.yml` | common → users → ufw → git → caddy → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
+| `site.yml` | common → users → ufw → git → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout
 
@@ -59,7 +58,6 @@ roles/
   ufw/              # Firewall: default deny-in, allow-out, configurable rule list
   docker/           # Docker CE install (Debian + RedHat), docker group membership
   git/              # Clone/pull repos (public HTTPS + private SSH via GitHub App token)
-  caddy/            # Caddy web server: apt repo, Caddyfile template, UFW rules, HTTPS via ACME
   edge/             # infra-edge checkout, Certbot DNS credential, renewal cron
   wireguard/        # WireGuard server: install, sysctl, wg0.conf, UFW rules (51820/udp + 53 from VPN subnet), explicit iptables FORWARD/MASQUERADE, wg-quick service, dnsmasq
   filebrowser/      # FileBrowser binary, systemd unit, JSON config
@@ -87,10 +85,10 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 
 - **WireGuard** — keys live in `secrets/wireguard.yml`, generated once by `playbooks/keygen.yml` and loaded into the role via `ansible.builtin.include_vars`. Never commit this file. Back it up externally.
 - **Executor services** — Postgres, Grafana, MongoDB, RabbitMQ and uyepress session secrets are generated on the server by `uye_deploy` (`openssl rand -hex 32`, once, never overwritten) into root-owned files under `/etc/uye-deploy/secrets/`. They never leave the server and are never shell-sourced. Images receive them only through the executor's process env (`secrets` in `targets.json` → Compose `secrets: environment:`), `env_file`, or stdin of `docker exec -i` (user sync helpers). uyepress operator inputs (admin argon2id hash, app tokens) come from extra vars and are written into `uyepress.env` only when given.
-- **Everything else** — secrets are pulled at runtime from the local `.env` file (via `lookup('env', ...)` with a `regex_findall` fallback that reads `.env` directly) or from an external secrets manager. The `.env` file sits one level above the repo root and is gitignored. Current secrets used this way:
+- **Everything else** — secrets are pulled at runtime from the local `.env` file (via `lookup('env', ...)` with a `regex_findall` fallback that reads `.env` directly) or from an external secrets manager. The `.env` file sits in the repo root and is gitignored. Current secrets used this way:
   - `FILEBROWSER_ADMIN_PASSWORD` — FileBrowser admin password
   - `ANDROID_SSH_PUBLIC_KEY` — ed25519 public key for Android SSH access (Termius); added to `ssh_public_keys` list for the user in `group_vars/all.yml`
-  - `CLOUDFLARE_API_TOKEN` — Cloudflare API token (Zone:DNS:Edit + Zone:Read for `uye.rocks`); used by Caddy for the ACME DNS-01 challenge. Delivered to the caddy service via `/etc/caddy/caddy.env` and a systemd `EnvironmentFile` drop-in, and referenced in the Caddyfile as `{env.CLOUDFLARE_API_TOKEN}`.
+  - `CLOUDFLARE_API_TOKEN` — Cloudflare API token (Zone:DNS:Edit + Zone:Read for `uye.rocks`); used by Certbot for DNS-01. The edge role writes the credential to `/home/ghrunner/.config/infra-edge/cloudflare.ini`.
 
 ## Conventions
 
@@ -100,5 +98,5 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 - **Idempotency:** Every task must be safe to re-run. Avoid `command`/`shell` unless `creates:`, `removes:`, or `changed_when:` is set.
 - **Collections:** Use FQCN for all modules (e.g. `ansible.builtin.apt`, `community.general.ufw`). Required collections are declared in `requirements.yml`.
 - **check_mode:** Tasks that must run even during `--check` (e.g. read-only probes like `which wg`) should set `check_mode: false`. Tasks with side effects (key generation) are intentionally skipped in check mode.
-- **Firewall ownership:** The `ufw` role owns only the base rules in `ufw_rules` (SSH by default). Each service role opens its own ports directly via `community.general.ufw`. The `ufw` role does **not** reset the firewall — re-running `bootstrap.yml` will not close ports that caddy, wireguard, or filebrowser have opened. To add ports that the `ufw` role manages, extend `ufw_rules` in `host_vars/<host>.yml`.
+- **Firewall ownership:** The `ufw` role owns the rules in `ufw_rules`, including SSH and the HTTP and HTTPS ports on `uye-home`. Each service role opens its own ports directly via `community.general.ufw`. The `ufw` role does **not** reset the firewall — re-running `bootstrap.yml` will not close ports opened by WireGuard or FileBrowser. To add ports that the `ufw` role manages, extend `ufw_rules` in `host_vars/<host>.yml`.
 - **User group membership:** Always use `append: true` on `ansible.builtin.user` tasks that set `groups:`. Without it the module replaces the user's full group list, silently removing memberships added by other roles (e.g. the `docker` group added by the docker role).

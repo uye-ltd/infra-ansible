@@ -1,5 +1,7 @@
 # Прямой LAN-доступ к Grafana, Filebrowser и Portainer
 
+Этот документ фиксирует исходный план выкладки. Действующая конфигурация описана в [README](README.md).
+
 ## Цель и критерии готовности
 
 В домашней сети все три интерфейса открываются с **выключенным WireGuard** по HTTPS, с доверенным сертификатом. Вне дома те же URL работают через существующий WireGuard. Из интернета без VPN частные интерфейсы недоступны. Публичный Navidrome продолжает работать.
@@ -28,7 +30,7 @@
 - Проверить, поддерживает ли роутер DHCP-резервации, локальные DNS-записи и настройку DNS через DHCP. Определить фактический резолвер домашнего клиента. На Mac обнаружен `/etc/resolver/uye.rocks` с `nameserver 10.0.0.1`.
 - Сохранить исходные настройки DNS и текущий профиль Mac перед переключением. Проверить, что управление сервером доступно по LAN, прежде чем применять изменения к WireGuard или firewall.
 
-Точки входа в `infra-ansible` описаны в [README](README.md), [настройках `uye-home`](inventory/host_vars/uye-home.yml), [playbook Caddy](playbooks/caddy.yml) и [playbook подготовки edge](playbooks/edge-prepare.yml).
+Точки входа в `infra-ansible` описаны в [README](README.md), [настройках `uye-home`](inventory/host_vars/uye-home.yml) и [playbook подготовки edge](playbooks/edge-prepare.yml).
 
 ## Изменения и порядок выкладки
 

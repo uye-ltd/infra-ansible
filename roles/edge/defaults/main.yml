@@ -2,7 +2,7 @@
 edge_user: ghrunner
 edge_repo_url: https://github.com/uye-ltd/infra-edge.git
 edge_repo_dir: /home/ghrunner/infra-edge
-edge_cert_email: "{{ caddy_acme_email | default('') }}"
-edge_cloudflare_api_token: "{{ caddy_cloudflare_api_token | default('') }}"
+edge_cert_email: ""
+edge_cloudflare_api_token: ""
 edge_credentials_dir: /home/ghrunner/.config/infra-edge
 edge_credentials_path: /home/ghrunner/.config/infra-edge/cloudflare.ini

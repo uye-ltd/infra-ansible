@@ -11,7 +11,6 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `ufw` | Firewall rules (default deny-in) |
 | `docker` | Docker CE + Compose plugin |
 | `git` | Clone and keep in sync git repositories (public HTTPS + private via GitHub App) |
-| `caddy` | Caddy web server (reverse proxy, HTTPS via ACME) |
 | `edge` | infra-edge checkout, Cloudflare DNS certificate and renewal cron |
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
@@ -218,9 +217,6 @@ ansible-playbook -i inventory/hosts.yml playbooks/docker.yml
 # Clone / pull git repositories (configure git_repos in host_vars first)
 ansible-playbook -i inventory/hosts.yml playbooks/git.yml
 
-# Deploy Caddy reverse proxy (configure caddy_sites_config in host_vars first)
-ansible-playbook -i inventory/hosts.yml playbooks/caddy.yml
-
 # Set up WireGuard VPN (run keygen.yml first — see "Setting up WireGuard VPN" below)
 ansible-playbook -i inventory/hosts.yml playbooks/wireguard.yml
 
@@ -360,8 +356,7 @@ Nothing reads Vault any more. After `uye-deploy.yml` has removed the infra-vault
 `playbooks/vault-retire.yml` stops and removes the `vault` and `vault-unseal` containers and
 removes `vault-net` when nothing is attached. It keeps the volumes
 `infra-vault_vault-data` and `infra-vault_vault-logs`, `/etc/uye-deploy/secrets/vault-*`
-and `/home/ghrunner/infra-vault`, so Vault can be restored. Rerun `caddy.yml` to drop the
-`vault.uye.rocks` site.
+and `/home/ghrunner/infra-vault`, so Vault can be restored.
 
 ```bash
 ansible-playbook -i inventory/hosts.yml playbooks/vault-retire.yml --check
@@ -466,56 +461,20 @@ Ansible generates a fresh token each run from your PEM key — nothing is stored
 
 ---
 
-## Setting up Caddy (reverse proxy + HTTPS)
+## Setting up infra-edge (reverse proxy + HTTPS)
 
-Caddy is installed from its official apt repository and configured via a `Caddyfile`. It automatically obtains and renews TLS certificates from Let's Encrypt.
-
-### 1. Configure variables in `host_vars/<host>.yml`
-
-```yaml
-caddy_acme_email: you@example.com   # required — used for Let's Encrypt account
-
-caddy_sites_config: |
-  myapp.example.com {
-    reverse_proxy localhost:8080
-  }
-
-  static.example.com {
-    root * /var/www/html
-    file_server
-  }
-```
-
-`caddy_sites_config` is pasted verbatim into the Caddyfile after the global block. Write it as standard Caddyfile syntax.
-
-### 2. Deploy
-
-```bash
-ansible-playbook -i inventory/hosts.yml playbooks/caddy.yml
-```
-
-This will:
-
-1. Add the Caddy apt repository (signed with the Cloudsmith GPG key)
-2. Install `caddy`
-3. Write `/etc/caddy/Caddyfile` from the template
-4. Open ports 80 and 443 in UFW
-5. Enable and start the `caddy` systemd service
-
-Caddy reloads its config gracefully on change — running connections are not dropped.
-
-### infra-edge
+Set `edge_cert_email` in the host inventory and provide `CLOUDFLARE_API_TOKEN` through the environment or local `.env`.
 
 ```bash
 ansible-playbook -i inventory/hosts.yml playbooks/edge-prepare.yml
 ```
 
 This clones `infra-edge` to `/home/ghrunner/infra-edge`, writes a private Certbot
-credential using the same Cloudflare DNS token as Caddy, issues the `edge-sites`
-certificate (domain list in infra-edge `docker-compose.yml`) via DNS-01 and schedules a daily renewal cron. The signed NGINX
-image itself is deployed by the `uye_deploy` executor
-(`/etc/uye-deploy/compose/edge.yml`). While `/etc/infra-edge-active` exists,
-`site.yml` and `caddy.yml` do not restart Caddy.
+credential from `CLOUDFLARE_API_TOKEN`, issues the `edge-sites` certificate via DNS-01
+and schedules daily renewal. The certificate names are listed in the infra-edge
+`docker-compose.yml`. The `uye_deploy` executor runs the signed NGINX image using
+`/etc/uye-deploy/compose/edge.yml`. The host inventory opens TCP ports 80 and 443
+through the `ufw` role.
 
 Adding a domain to infra-edge: put its `APP_<SITE>_*` variables in both `edge.env.j2`
 templates and apply them with `uye-deploy.yml` **before** the infra-edge change reaches `main`
@@ -541,18 +500,6 @@ LAN or WireGuard connectivity to `https://grafana.uye.rocks`. The Viewer can que
 the organization's Prometheus, Loki and Tempo data sources. Review the data exposed
 by those sources before issuing a token. Tokens expire after 90 days by default
 and can be revoked in Grafana under Administration → Service accounts.
-
-### Key defaults (`roles/caddy/defaults/main.yml`)
-
-| Variable | Default | Description |
-|---|---|---|
-| `caddy_acme_email` | `""` | Let's Encrypt account email (**required**) |
-| `caddy_config_dir` | `/etc/caddy` | Directory for Caddyfile |
-| `caddy_log_dir` | `/var/log/caddy` | Log directory |
-| `caddy_admin_api` | `localhost:2019` | Caddy admin API endpoint |
-| `caddy_open_firewall` | `true` | Open ports 80 and 443 in UFW |
-
----
 
 ## Setting up storage mounts
 

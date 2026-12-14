@@ -3,39 +3,20 @@
 ufw_rules:
   - port: "22"
     comment: SSH
+  - port: "80"
+    comment: infra-edge
+  - port: "443"
+    comment: infra-edge
 
-# caddy
-caddy_acme_email: "igorlashkov23@gmail.com"
-# Issue all certs via the Cloudflare DNS-01 challenge (no public inbound needed).
-caddy_extra_global_options: |
-  acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}
-caddy_cloudflare_api_token: >-
+# infra-edge TLS
+edge_cert_email: "igorlashkov23@gmail.com"
+# Certbot issues and renews certificates via Cloudflare DNS-01.
+edge_cloudflare_api_token: >-
   {{ lookup('env', 'CLOUDFLARE_API_TOKEN')
      or (lookup('ansible.builtin.file', inventory_dir + '/../.env', errors='ignore')
          | default('', true)
          | regex_findall('(?m)^CLOUDFLARE_API_TOKEN=(.+)$')
          | join('')) }}
-# navidrome stays public; the others are VPN-only (403 for non-10.0.0.0/24).
-caddy_sites_config: |
-  navidrome.uye.rocks {
-    reverse_proxy localhost:4533
-  }
-
-  navidromed.uye.rocks {
-    reverse_proxy localhost:4533
-  }
-
-  filebrowser.uye.rocks {
-    @notvpn not remote_ip 10.0.0.0/24
-    respond @notvpn 403
-    reverse_proxy localhost:3001
-  }
-
-  portainer.uye.rocks {
-    @notvpn not remote_ip 10.0.0.0/24
-    respond @notvpn 403
-    reverse_proxy localhost:9000
-  }
 
 # docker
 docker_users:
