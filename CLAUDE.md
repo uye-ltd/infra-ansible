@@ -56,7 +56,7 @@ roles/
   ufw/              # Firewall: default deny-in, allow-out, configurable rule list
   docker/           # Docker CE install (Debian + RedHat), docker group membership
   git/              # Clone/pull repos (public HTTPS + private SSH via GitHub App token)
-  edge/             # infra-edge checkout, Certbot DNS credential, renewal cron
+  edge/             # Certbot DNS credential, certificate and renewal timer
   wireguard/        # WireGuard server: install, sysctl, wg0.conf, UFW rules (51820/udp + 53 from VPN subnet), explicit iptables FORWARD/MASQUERADE, wg-quick service, dnsmasq
   filebrowser/      # FileBrowser binary, systemd unit, JSON config
   storage/          # Mount block devices via ansible.posix.mount, persist in /etc/fstab
@@ -86,7 +86,7 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 - **Everything else** — secrets are pulled at runtime from the local `.env` file (via `lookup('env', ...)` with a `regex_findall` fallback that reads `.env` directly) or from an external secrets manager. The `.env` file sits in the repo root and is gitignored. Current secrets used this way:
   - `FILEBROWSER_ADMIN_PASSWORD` — FileBrowser admin password
   - `ANDROID_SSH_PUBLIC_KEY` — ed25519 public key for Android SSH access (Termius); added to `ssh_public_keys` list for the user in `group_vars/all.yml`
-  - `CLOUDFLARE_API_TOKEN` — Cloudflare API token (Zone:DNS:Edit + Zone:Read for `uye.rocks`); used by Certbot for DNS-01. The edge role writes the credential to `/home/ghrunner/.config/infra-edge/cloudflare.ini`.
+  - `CLOUDFLARE_API_TOKEN` — Cloudflare API token (Zone:DNS:Edit + Zone:Read for `uye.rocks`); used by Certbot for DNS-01. The edge role writes the credential to `/etc/infra-edge/cloudflare.ini`.
 
 ## Conventions
 

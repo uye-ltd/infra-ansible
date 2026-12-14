@@ -11,7 +11,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `ufw` | Firewall rules (default deny-in) |
 | `docker` | Docker CE + Compose plugin |
 | `git` | Clone and keep in sync git repositories (public HTTPS + private via GitHub App) |
-| `edge` | infra-edge checkout, Cloudflare DNS certificate and renewal cron |
+| `edge` | Cloudflare DNS certificate and renewal timer |
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
@@ -262,7 +262,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | Group | Flag | Services | Hook after acceptance |
 |---|---|---|---|
 | infra-postgres | `uye_deploy_postgres_enabled` | postgres, postgres-backup | tenant provision (blocking: failure rolls back) |
-| infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana, grafana-mcp | none |
+| infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana | none |
 | infra-telemetry | `uye_deploy_telemetry_enabled` | docker-proxy, alloy-gateway, docker-stats, alloy-node | none |
 | infra-mongodb | `uye_deploy_mongodb_enabled` | mongo-backup (mongod: see below) | `uye-mongodb-sync` |
 | infra-rabbitmq | `uye_deploy_rabbitmq_enabled` | rabbitmq | `uye-rabbitmq-sync` |
@@ -438,19 +438,21 @@ Set `edge_cert_email` in the host inventory and provide `CLOUDFLARE_API_TOKEN` t
 ansible-playbook -i inventory/hosts.yml playbooks/edge-prepare.yml
 ```
 
-This clones `infra-edge` to `/home/ghrunner/infra-edge`, writes a private Certbot
-credential from `CLOUDFLARE_API_TOKEN`, issues the `edge-sites` certificate via DNS-01
-and schedules daily renewal. The certificate names are listed in the infra-edge
-`docker-compose.yml`. The `uye_deploy` executor runs the signed NGINX image using
-`/etc/uye-deploy/compose/edge.yml`. The host inventory opens TCP ports 80 and 443
-through the `ufw` role.
+This installs root-managed Certbot configuration with the private Cloudflare DNS
+credential, issues the `edge-sites` certificate via DNS-01 and installs a systemd
+renewal timer. The `edge_cert_domains` role variable lists the certificate names.
+The `uye_deploy` executor runs the signed NGINX image using
+`/etc/uye-deploy/compose/edge.yml`. NGINX reads the same
+`infra-edge_certbot_certs` volume, and the host inventory opens TCP ports 80 and 443.
 
-Adding a domain to infra-edge: put its `APP_<SITE>_*` variables in both `edge.env.j2`
-templates and apply them with `uye-deploy.yml` **before** the infra-edge change reaches `main`
-(the executor deploys the new edge image within a minute and nginx refuses every site when a
-site template variable is missing). Then rerun `edge-prepare.yml`: it pulls `main` and the
-changed `-d` list makes Certbot expand the `edge-sites` certificate; reload with
-`docker kill --signal HUP uye-edge`.
+When adding an edge hostname, add it to `edge_cert_domains` and apply
+`edge-prepare.yml` to update the certificate. If the site requires new
+`APP_<SITE>_*` environment variables, add them to the executor's edge environment
+and apply `uye-deploy.yml` before the new image reaches `infra-edge/main`.
+
+`playbooks/telemetry.yml` installs the official NGINX exporter as an independent
+container on `127.0.0.1:9113`. Alloy scrapes it every 30 seconds as `job="nginx"`
+and pushes metrics to the production Prometheus.
 
 Verify HTTPS routing from VPN and a non-VPN client after edge changes; the nginx
 container healthcheck alone does not prove that every backend answers.

@@ -44,8 +44,6 @@ uye_deploy_group_observability:
       secrets:
         GRAFANA_ADMIN_PASSWORD: /etc/uye-deploy/secrets/grafana-admin-password
         GRAFANA_SECRET_KEY: /etc/uye-deploy/secrets/grafana-secret-key
-    - {key: grafana-mcp, repo: ghcr.io/uye-ltd/grafana-mcp, project: infra-observability, service: grafana-mcp,
-       manifest: grafana-mcp.yml, health: healthy}
 
 uye_deploy_group_telemetry:
   name: infra-telemetry

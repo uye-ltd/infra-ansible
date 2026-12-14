@@ -3,7 +3,6 @@
   ansible.builtin.assert:
     that:
       - uye_deploy_github_org == 'uye-ltd'
-      - uye_deploy_edge_cert_email | length > 0
 
 - name: Install release verification tools
   ansible.builtin.apt:

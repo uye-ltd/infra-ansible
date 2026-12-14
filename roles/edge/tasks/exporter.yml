@@ -1,0 +1,33 @@
+---
+- name: Create the managed edge configuration directory
+  ansible.builtin.file:
+    path: /etc/infra-edge
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the NGINX exporter Compose manifest
+  ansible.builtin.template:
+    src: exporter.yml.j2
+    dest: /etc/infra-edge/exporter.yml
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Reconcile the standalone NGINX exporter
+  ansible.builtin.command:
+    argv: [docker, compose, --project-name, infra-edge-exporter, -f, /etc/infra-edge/exporter.yml, up, -d]
+  register: edge_exporter_compose
+  changed_when: edge_exporter_compose.stderr is search('Created|Recreated|Started|Pull complete')
+  when: not ansible_check_mode
+
+- name: Verify the exporter can scrape NGINX
+  ansible.builtin.uri:
+    url: http://127.0.0.1:9113/metrics
+    return_content: true
+  register: edge_exporter_metrics
+  until: edge_exporter_metrics.status == 200 and 'nginx_up 1' in edge_exporter_metrics.content
+  retries: 10
+  delay: 2
+  when: not ansible_check_mode

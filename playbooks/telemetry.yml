@@ -11,6 +11,14 @@
   roles:
     - uye_deploy
   tasks:
+    - name: Install the standalone NGINX exporter
+      ansible.builtin.include_role:
+        name: edge
+        tasks_from: exporter.yml
+        apply:
+          tags: [edge-exporter]
+      tags: [edge-exporter]
+
     - name: Apply signed infra-telemetry release
       ansible.builtin.include_role:
         name: uye_deploy

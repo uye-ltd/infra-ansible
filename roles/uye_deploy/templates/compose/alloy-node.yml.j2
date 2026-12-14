@@ -30,6 +30,7 @@ services:
     environment:
       PROMETHEUS_REMOTE_WRITE_URL: http://127.0.0.1:9090/api/v1/write
       LOKI_PUSH_URL: http://127.0.0.1:3100/loki/api/v1/push
+      NGINX_EXPORTER_ADDRESS: 127.0.0.1:9113
       PROBE_EDGE_URL: http://127.0.0.1/healthz
       TELEMETRY_NET: telemetry-net
     volumes:

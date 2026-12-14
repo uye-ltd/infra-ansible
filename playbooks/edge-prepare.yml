@@ -1,5 +1,5 @@
 ---
-- name: Prepare infra-edge without changing live traffic
+- name: Provision the infra-edge certificate and renewal
   hosts: servers
   become: true
   roles:
