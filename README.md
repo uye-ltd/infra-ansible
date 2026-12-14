@@ -527,6 +527,21 @@ changed `-d` list makes Certbot expand the `edge-sites` certificate; reload with
 Verify HTTPS routing from VPN and a non-VPN client after edge changes; the nginx
 container healthcheck alone does not prove that every backend answers.
 
+### Read-only Grafana API access for agents
+
+When a named agent needs access, run `make agent-token NAME=<agent-name>` from
+`infra-observability` on a trusted host that can reach Grafana. On `uye-home`, use
+the default loopback URL and a temporary mode-`0600` `OBSERVABILITY_ENV_FILE`
+containing `GRAFANA_ADMIN_PASSWORD`, sourced locally from
+`/etc/uye-deploy/secrets/grafana-admin-password`. Remove the temporary file after
+issuance. Send the command's stdout directly to the agent's secret store.
+
+Give the agent the Grafana base URL and its own Bearer token. A remote agent needs
+LAN or WireGuard connectivity to `https://grafana.uye.rocks`. The Viewer can query
+the organization's Prometheus, Loki and Tempo data sources. Review the data exposed
+by those sources before issuing a token. Tokens expire after 90 days by default
+and can be revoked in Grafana under Administration → Service accounts.
+
 ### Key defaults (`roles/caddy/defaults/main.yml`)
 
 | Variable | Default | Description |
