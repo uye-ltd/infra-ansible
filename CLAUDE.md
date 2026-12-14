@@ -43,7 +43,6 @@ ansible-lint playbooks/<name>.yml
 | `mongodb.yml` | uye_deploy | Secrets, user snapshots, mongo-backup release, mongod start (`-e mongodb_upgrade=true` to upgrade), keyfile, `rs.initiate`, user sync |
 | `rabbitmq.yml` | uye_deploy | Secrets, user snapshots, signed infra-rabbitmq release; executor hook syncs admin and users |
 | `uyepress.yml` | uye_deploy | Volume/networks, `/etc/uye-deploy/secrets/uyepress.env` (tenant DSNs, session secret once, `-e uyepress_admin_password_hash=...`, `-e @file` with `uyepress_app_env`), tenant provision, signed uyepress release. Run after `postgres.yml` with the uyepress tenant merged |
-| `runner-decommission.yml` | _(tasks only)_ | One-off, idempotent removal of the retired self-hosted runner stack. Run once, after `uye-deploy.yml` and after every repo builds on GitHub-hosted runners |
 | `site.yml` | common → users → ufw → git → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout

@@ -350,24 +350,6 @@ Order: merge `infra-postgres/postgres/tenants/uyepress.conf` and run `postgres.y
 `uyepress.yml` (it reruns the Postgres release so the tenant is provisioned, then applies
 uyepress and requires `ok`). infra-edge proxies `press.uye.rocks` to `127.0.0.1:8012`.
 
-### Retiring the self-hosted runner (one-off)
-
-CI runs on GitHub-hosted runners. To remove the old `infra-runner` stack from a
-server, run in this order, only after every repository builds on GitHub-hosted runners:
-
-```bash
-# 1. Reinstall the executor without the infra-runner release group
-ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml --check --diff
-ansible-playbook -i inventory/hosts.yml playbooks/uye-deploy.yml
-
-# 2. Remove controller, poller, job runners, egress chains, AppArmor profile,
-#    the 8080/tcp VPN rule and /home/ghrunner/infra-runner (idempotent)
-ansible-playbook -i inventory/hosts.yml playbooks/runner-decommission.yml --check
-ansible-playbook -i inventory/hosts.yml playbooks/runner-decommission.yml
-```
-
-Kata, `/etc/docker/daemon.json` and the `ghrunner` user are left in place.
-
 ### Setting up the GitHub App for private repos
 
 GitHub Apps generate short-lived tokens per run — no separate GitHub account, fine-grained permissions, and clean audit logs.
