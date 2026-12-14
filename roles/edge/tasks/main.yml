@@ -89,14 +89,6 @@
   when: not ansible_check_mode
   tags: [edge, prepare]
 
-# Retired: deployer descriptors are no longer read from the checkout.
-- name: Remove retired infra-edge checkout update cron
-  ansible.builtin.cron:
-    name: infra-edge checkout update
-    user: "{{ edge_user }}"
-    state: absent
-  tags: [edge, prepare]
-
 - name: Renew edge certificate daily
   ansible.builtin.cron:
     name: infra-edge certificate renewal
