@@ -133,6 +133,15 @@
   when: filebrowser_address != '127.0.0.1'
   tags: [filebrowser, firewall]
 
+- name: Remove the legacy FileBrowser UFW rule for a loopback listener
+  community.general.ufw:
+    rule: allow
+    port: "{{ filebrowser_port | string }}"
+    proto: tcp
+    delete: true
+  when: filebrowser_address == '127.0.0.1'
+  tags: [filebrowser, firewall]
+
 - name: Enable and start FileBrowser
   ansible.builtin.systemd:
     name: filebrowser

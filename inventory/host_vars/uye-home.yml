@@ -75,6 +75,7 @@ wireguard_peers:
     persistent_keepalive: 25
 
 # filebrowser
+filebrowser_address: "127.0.0.1"
 filebrowser_admin_password: >-
   {{ lookup('community.general.onepassword', 'filebrowser-admin-password', errors='ignore')
      or lookup('env', 'FILEBROWSER_ADMIN_PASSWORD')
