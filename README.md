@@ -639,6 +639,7 @@ ok: [localhost] => {
         "  1. Forward UDP 51820 on your router to 192.168.1.15",
         "  2. ansible-playbook -i inventory/hosts.yml playbooks/wireguard.yml",
         "  3. Import secrets/clients/macbook.conf into WireGuard app",
+        "     For an existing Mac, back up the old profile and /etc/resolver/uye.rocks before testing.",
         "  4. For Android: qrencode -t ansiutf8 < secrets/clients/android.conf"
     ]
 }
@@ -696,6 +697,8 @@ sudo wg-quick up macbook
 **c. Activate the tunnel**
 
 GUI: click the tunnel name in the WireGuard menu bar app → Activate.
+
+For an existing Mac with `/etc/resolver/uye.rocks`, back up the resolver file and export the previous tunnel profile. After verifying the new profile with `DNS = 10.0.0.1`, move the old resolver file out of `/etc/resolver`. At home with WireGuard off, obtain the router's split DNS via DHCP, or use `192.168.1.15` as the DNS server for the home network when the router cannot serve local names. Check the system result with `dscacheutil -q host -a name grafana.uye.rocks` in both locations.
 
 CLI:
 
