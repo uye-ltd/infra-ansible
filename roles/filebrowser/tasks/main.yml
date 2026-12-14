@@ -1,10 +1,4 @@
 ---
-- name: Assert admin password is set
-  ansible.builtin.assert:
-    that: filebrowser_admin_password | length > 0
-    fail_msg: "filebrowser_admin_password must be set — provide via vars or secrets manager"
-  tags: [filebrowser]
-
 - name: Detect FileBrowser architecture
   ansible.builtin.set_fact:
     _filebrowser_arch: "{{ _arch_map[ansible_architecture] | default('linux-amd64') }}"
@@ -81,7 +75,14 @@
   ansible.builtin.stat:
     path: "{{ filebrowser_data_dir }}/filebrowser.db"
   register: _filebrowser_db
-  tags: [filebrowser]
+  tags: [filebrowser, install]
+
+- name: Assert admin password is set for a new FileBrowser database
+  ansible.builtin.assert:
+    that: filebrowser_admin_password | length > 0
+    fail_msg: "filebrowser_admin_password must be set — provide via vars or secrets manager"
+  when: not _filebrowser_db.stat.exists
+  tags: [filebrowser, install]
 
 - name: Initialize FileBrowser database
   ansible.builtin.command:
