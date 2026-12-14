@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew the infra-edge TLS certificate
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/infra-edge-certbot renew
+UMask=0077

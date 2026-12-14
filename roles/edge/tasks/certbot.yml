@@ -1,0 +1,105 @@
+---
+- name: Create directories for managed certificate configuration
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/infra-edge, mode: '0755'}
+    - {path: /usr/local/libexec, mode: '0755'}
+
+- name: Install private Cloudflare DNS credentials
+  ansible.builtin.copy:
+    content: "dns_cloudflare_api_token = {{ edge_cloudflare_api_token }}\n"
+    dest: /etc/infra-edge/cloudflare.ini
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+
+- name: Install certificate configuration
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/infra-edge/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {src: certbot.yml.j2, dest: certbot.yml}
+    - {src: certificate-domains.j2, dest: certificate-domains}
+  register: edge_certificate_config
+
+- name: Install host-side Certbot runner
+  ansible.builtin.copy:
+    src: infra-edge-certbot
+    dest: /usr/local/libexec/infra-edge-certbot
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Check whether the renewal timer has been installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/infra-edge-certbot.timer
+  register: edge_renewal_timer
+
+- name: Check the certificate volume
+  ansible.builtin.command: docker volume inspect infra-edge_certbot_certs
+  register: edge_certificate_volume
+  changed_when: false
+  failed_when:
+    - edge_certificate_volume.rc != 0
+    - "'no such volume' not in edge_certificate_volume.stderr"
+  when: not ansible_check_mode
+
+- name: Create the certificate volume on a fresh host
+  ansible.builtin.command: docker volume create infra-edge_certbot_certs
+  when: not ansible_check_mode and edge_certificate_volume.rc != 0
+
+- name: Validate DNS-01 issuance in staging before switching configuration
+  ansible.builtin.command: /usr/local/libexec/infra-edge-certbot stage
+  changed_when: false
+  when: not ansible_check_mode and (not edge_renewal_timer.stat.exists or edge_certificate_config is changed)
+
+- name: Obtain, update or retain the edge-sites certificate
+  ansible.builtin.command: /usr/local/libexec/infra-edge-certbot issue
+  register: edge_certbot_issue
+  changed_when: >-
+    'Successfully received certificate' in edge_certbot_issue.stdout
+    or 'Reloaded NGINX certificate' in edge_certbot_issue.stdout
+  when: not ansible_check_mode
+
+- name: Install the Certbot systemd units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - infra-edge-certbot.service
+    - infra-edge-certbot.timer
+
+- name: Enable the managed renewal timer
+  ansible.builtin.systemd_service:
+    name: infra-edge-certbot.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Look up the legacy renewal account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ edge_legacy_cron_user }}"
+    fail_key: false
+
+- name: Remove the checkout-based renewal schedule
+  ansible.builtin.cron:
+    name: infra-edge certificate renewal
+    user: "{{ edge_legacy_cron_user }}"
+    state: absent
+  when:
+    - not ansible_check_mode
+    - ansible_facts.getent_passwd.get(edge_legacy_cron_user) is not none

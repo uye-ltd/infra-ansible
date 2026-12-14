@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+services:
+  certbot:
+    image: docker.io/certbot/dns-cloudflare:v5.8.0
+    environment:
+      CERTBOT_EMAIL: {{ edge_cert_email | to_json }}
+    volumes:
+      - certbot-certs:/etc/letsencrypt
+      - /etc/infra-edge/cloudflare.ini:/run/secrets/cloudflare.ini:ro
+volumes:
+  certbot-certs:
+    external: true
+    name: infra-edge_certbot_certs

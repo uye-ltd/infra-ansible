@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+exec 9>/run/lock/infra-edge-certbot.lock
+flock 9
+compose=(docker compose --project-name infra-edge-certbot -f /etc/infra-edge/certbot.yml)
+mapfile -t domains < /etc/infra-edge/certificate-domains
+case "${1:-}" in
+    issue|stage)
+        args=(certonly --dns-cloudflare --dns-cloudflare-credentials /run/secrets/cloudflare.ini
+              --cert-name edge-sites --agree-tos --no-eff-email --non-interactive
+              --keep-until-expiring --renew-with-new-domains)
+        for domain in "${domains[@]}"; do
+            args+=(-d "$domain")
+        done
+        if [ "$1" = stage ]; then
+            args+=(--dry-run)
+        fi
+        "${compose[@]}" run --rm -T --no-deps --entrypoint /bin/sh certbot \
+            -c 'exec certbot "$@" --email "$CERTBOT_EMAIL"' sh "${args[@]}"
+        if [ "$1" = stage ]; then
+            exit 0
+        fi
+        ;;
+    renew)
+        "${compose[@]}" run --rm -T --no-deps certbot renew --cert-name edge-sites --quiet
+        ;;
+    *)
+        echo "Usage: infra-edge-certbot {issue|stage|renew}" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$(docker inspect --format '{{.State.Running}}' uye-edge 2>/dev/null || true)" != true ]; then
+    exit 0
+fi
+volume_path="$(docker volume inspect --format '{{.Mountpoint}}' infra-edge_certbot_certs)"
+expected="$(openssl x509 -in "$volume_path/live/edge-sites/fullchain.pem" -noout -fingerprint -sha256)"
+served="$(timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "${domains[0]}" </dev/null 2>/dev/null |
+    openssl x509 -noout -fingerprint -sha256)" || served=
+if [ "$expected" != "$served" ]; then
+    docker exec uye-edge nginx -t
+    docker kill --signal HUP uye-edge >/dev/null
+    echo "Reloaded NGINX certificate"
+fi
