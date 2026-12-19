@@ -15,7 +15,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress application |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress and proxy-service applications |
 
 ## Quick start
 
@@ -269,6 +269,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | infra-edge | always | nginx | none |
 | infra-portainer | always | portainer | none |
 | uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
+| proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
 
 User sync hooks run after the release is accepted. A failure marks the group
 `error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
@@ -302,6 +303,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
 | `rabbitmq-users.env` | `RABBITMQ_USER_<NAME>` per `infra-rabbitmq/rabbitmq/users/<name>.user` |
 | `edge.env` | rendered from inventory |
+| `proxy-service.env` | proxy-service settings: DSNs from the tenant passwords and `APP_ENCRYPTION_KEY` (generated once; keep a copy outside the server) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 
 User specs are copied as root-owned snapshots from the control machine's sibling checkouts
@@ -349,6 +351,24 @@ the executor's rendered manifest (same signed digest) under the executor lock.
 Order: merge `infra-postgres/postgres/tenants/uyepress.conf` and run `postgres.yml`, then
 `uyepress.yml` (it reruns the Postgres release so the tenant is provisioned, then applies
 uyepress and requires `ok`). infra-edge proxies `press.uye.rocks` to `127.0.0.1:8012`.
+
+### proxy-service
+
+Compose project `proxy-service`, reconciled after infra-postgres. Networks: `proxy-net` (internal;
+a consumer joins it and calls `http://proxy-service:8000`), `proxy-egress` (proxy checks and
+`127.0.0.1:8013`) and `postgres-net`. The service has no login: infra-edge serves
+`proxy.uye.rocks` to the LAN and WireGuard only.
+
+`/etc/uye-deploy/secrets/proxy-service.env` (root, 0600) is built by
+`roles/uye_deploy/tasks/proxy-service.yml`. `APP_ENCRYPTION_KEY` is generated once and never
+rotated. Postgres backups do not contain it, and stored proxy passwords cannot be decrypted
+without it, so copy it to a password manager after the first run:
+`sudo grep APP_ENCRYPTION_KEY /etc/uye-deploy/secrets/proxy-service.env`. Other values are
+rewritten every run. A changed file recreates the service with the same signed digest.
+
+Order: merge `infra-postgres/postgres/tenants/proxy-service.conf` and run `postgres.yml`, then
+`edge-prepare.yml` (certificate) and `wireguard.yml` (DNS), then `proxy-service.yml`. Merge the
+infra-edge site last.
 
 ### Setting up the GitHub App for private repos
 

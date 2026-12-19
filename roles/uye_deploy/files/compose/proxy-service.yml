@@ -1,0 +1,38 @@
+services:
+  proxy-service:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    init: true
+    # Built by playbooks/proxy-service.yml: DSNs, encryption key and fixed settings. The image
+    # applies migrations with the owner DSN and drops it before the application starts.
+    env_file: /etc/uye-deploy/secrets/proxy-service.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # The service has no login. Loopback only: infra-edge limits proxy.uye.rocks to LAN and VPN.
+    ports: ["127.0.0.1:8013:8000"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/live', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # proxy-net carries consumers (http://proxy-service:8000); proxy-egress carries proxy checks
+    # and the loopback port; postgres-net reaches Postgres as postgres:5432.
+    networks: [consumers, postgres, egress]
+networks:
+  consumers:
+    external: true
+    name: proxy-net
+  postgres:
+    external: true
+    name: postgres-net
+  egress:
+    external: true
+    name: proxy-egress

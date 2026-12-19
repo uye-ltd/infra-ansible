@@ -36,13 +36,14 @@ ansible-lint playbooks/<name>.yml
 | `keygen.yml` | _(localhost only)_ | Run once before `wireguard.yml` — generates keypairs, writes `secrets/wireguard.yml` and `secrets/clients/*.conf` |
 | `wireguard.yml` | ufw, wireguard | Requires `secrets/wireguard.yml` (produced by `keygen.yml`) |
 | `filebrowser.yml` | filebrowser | |
-| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,observability,telemetry,mongodb,rabbitmq,uyepress}_enabled`) |
+| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service}_enabled`) |
 | `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
 | `observability.yml` | uye_deploy | Declared volumes/networks (`uye_deploy_volumes`/`_networks`), Grafana secrets, signed infra-observability release |
 | `telemetry.yml` | uye_deploy | Volumes/network, GID-rendered manifests, signed infra-telemetry release (after observability) |
 | `mongodb.yml` | uye_deploy | Secrets, user snapshots, mongo-backup release, mongod start (`-e mongodb_upgrade=true` to upgrade), keyfile, `rs.initiate`, user sync |
 | `rabbitmq.yml` | uye_deploy | Secrets, user snapshots, signed infra-rabbitmq release; executor hook syncs admin and users |
 | `uyepress.yml` | uye_deploy | Volume/networks, `/etc/uye-deploy/secrets/uyepress.env` (tenant DSNs, session secret once, `-e uyepress_admin_password_hash=...`, `-e @file` with `uyepress_app_env`), tenant provision, signed uyepress release. Run after `postgres.yml` with the uyepress tenant merged |
+| `proxy-service.yml` | uye_deploy | Networks, `/etc/uye-deploy/secrets/proxy-service.env` (tenant DSNs, encryption key once), tenant provision, signed proxy-service release. Run after `postgres.yml` with the proxy-service tenant merged |
 | `site.yml` | common → users → ufw → git → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout

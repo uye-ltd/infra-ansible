@@ -1,0 +1,91 @@
+---
+# Root-owned 0600 /etc/uye-deploy/secrets/proxy-service.env, read through Compose env_file.
+#   encryption key   generated once (seed-env.yml), never rotated: it decrypts stored passwords
+#   managed          DSNs from the proxy-service Postgres tenant and fixed settings; enforced every run
+# When the file changes and the service is deployed, it is recreated with the executor's
+# rendered manifest (signed digest) under the executor lock.
+- name: Record proxy-service environment checksum before changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_proxy_service_env_path }}"
+  register: uye_deploy_proxy_service_env_before
+
+- name: Check Postgres tenant secret file for proxy-service
+  ansible.builtin.stat:
+    path: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_proxy_service_tenant_stat
+
+- name: Read Postgres tenant secret file for proxy-service
+  ansible.builtin.slurp:
+    src: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_proxy_service_tenant_raw
+  when: uye_deploy_proxy_service_tenant_stat.stat.exists or not ansible_check_mode
+  no_log: true
+
+- name: Extract proxy-service tenant passwords without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_proxy_service_owner_password: >-
+      {{ (uye_deploy_proxy_service_tenant_raw.content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_PROXY_SERVICE_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_proxy_service_app_password: >-
+      {{ (uye_deploy_proxy_service_tenant_raw.content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_PROXY_SERVICE_APP_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+# In check mode the tenant may be missing because its passwords were not seeded for real.
+- name: Require the proxy-service Postgres tenant
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_proxy_service_owner_password | length == 64
+      - uye_deploy_proxy_service_app_password | length == 64
+    fail_msg: >-
+      TENANT_PROXY_SERVICE_* passwords are missing: merge infra-postgres
+      postgres/tenants/proxy-service.conf, keep that checkout next to infra-ansible and run
+      playbooks/postgres.yml first
+    success_msg: proxy-service tenant passwords present
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Seed the proxy-service encryption key once
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: "{{ uye_deploy_proxy_service_env_path }}"
+    uye_deploy_secret_env_keys: [APP_ENCRYPTION_KEY]
+
+- name: Write managed proxy-service settings
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_proxy_service_env_path }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uye_deploy_proxy_service_managed_env | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: uye_deploy_proxy_service_app_password | length == 64
+  no_log: true
+
+- name: Record proxy-service environment checksum after changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_proxy_service_env_path }}"
+  register: uye_deploy_proxy_service_env_after
+
+- name: Check for the executor's rendered proxy-service manifest
+  ansible.builtin.stat:
+    path: /var/lib/uye-deploy/rendered/proxy-service-proxy-service.yml
+  register: uye_deploy_proxy_service_rendered
+
+# The executor only recreates a service when its image changes. Compose recreates the
+# container only if the resolved environment differs; --wait requires it to become healthy.
+- name: Recreate the deployed proxy-service with the changed environment
+  ansible.builtin.command:
+    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+           docker, compose, --project-name, proxy-service, --project-directory, /etc/uye-deploy/compose,
+           -f, /var/lib/uye-deploy/rendered/proxy-service-proxy-service.yml,
+           up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', proxy-service]
+  when:
+    - not ansible_check_mode
+    - uye_deploy_proxy_service_rendered.stat.exists
+    - uye_deploy_proxy_service_env_before.stat.checksum | default('') != uye_deploy_proxy_service_env_after.stat.checksum | default('')
+  changed_when: true

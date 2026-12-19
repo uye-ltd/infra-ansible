@@ -1,0 +1,30 @@
+---
+# Install or update proxy-service: networks, its environment
+# (/etc/uye-deploy/secrets/proxy-service.env, built by roles/uye_deploy/tasks/proxy-service.yml),
+# then the signed release and a health-checked result. Requires the proxy-service Postgres tenant:
+# merge infra-postgres postgres/tenants/proxy-service.conf and run postgres.yml first.
+# After the first run, copy APP_ENCRYPTION_KEY to a password manager: backups do not contain it.
+- name: Install trusted proxy-service release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_postgres_enabled: true
+    uye_deploy_proxy_service_enabled: true
+  roles:
+    - uye_deploy
+  tasks:
+    # Postgres provisions tenants on every cycle, so this creates the proxy_service database and
+    # roles before the service runs its migrations.
+    - name: Provision the proxy-service Postgres tenant through the signed Postgres release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-postgres
+
+    - name: Apply signed proxy-service release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: proxy-service

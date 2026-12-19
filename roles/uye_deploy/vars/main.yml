@@ -105,6 +105,15 @@ uye_deploy_group_uyepress:
     - {key: client, repo: ghcr.io/uye-ltd/uyepress-client, project: uyepress, service: uyepress-client,
        manifest: uyepress-client.yml, health: healthy}
 
+# Proxy registry for other services. It needs its Postgres tenant, so it follows infra-postgres.
+uye_deploy_group_proxy_service:
+  name: proxy-service
+  github_repo: uye-ltd/proxy-service
+  workflow: deploy.yml
+  images:
+    - {key: server, repo: ghcr.io/uye-ltd/proxy-service, project: proxy-service, service: proxy-service,
+       manifest: proxy-service.yml, health: healthy}
+
 # Single source of truth for every external Docker volume and network a manifest uses
 # (tests/test_resources.py keeps it equal to the manifests). Names keep what Compose used to
 # create, so existing data is reused. `owner` is the release group name and becomes the
@@ -145,6 +154,10 @@ uye_deploy_networks:
   - {name: uyepress-net, owner: uyepress, internal: true}
   - {name: uyepress-public, owner: uyepress, internal: false}
   - {name: uyepress-egress, owner: uyepress, internal: false}
+  # proxy-service: consumers join proxy-net (no egress) and call http://proxy-service:8000;
+  # proxy-egress carries its proxy checks and the published loopback port.
+  - {name: proxy-net, owner: proxy-service, internal: true}
+  - {name: proxy-egress, owner: proxy-service, internal: false}
 
 # Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
 # creates its resources only after the signed release pair verifies, via
@@ -158,6 +171,7 @@ uye_deploy_resource_owner_enabled:
   infra-edge: true
   infra-portainer: true
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
+  proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
 uye_deploy_resource_deferred_owners: [infra-postgres]
 
 # uyepress server environment (tasks/uyepress.yml). Managed values are rewritten every run;
@@ -180,3 +194,16 @@ uye_deploy_uyepress_reserved_keys:
   - UYEPRESS_DATA_DIR
   - UYEPRESS_AUTH__SESSION_SECRET
   - UYEPRESS_AUTH__ADMIN_PASSWORD_HASH
+
+# proxy-service environment (tasks/proxy-service.yml). Managed values are rewritten every run;
+# APP_ENCRYPTION_KEY is seeded once beside them.
+uye_deploy_proxy_service_env_path: /etc/uye-deploy/secrets/proxy-service.env
+uye_deploy_proxy_service_managed_env:
+  APP_ENVIRONMENT: production
+  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://proxy_service_app:{{ uye_deploy_proxy_service_app_password }}@postgres:5432/proxy_service"
+  APP_POSTGRES_ORM__MIGRATION_DSN: "postgresql+psycopg://proxy_service_owner:{{ uye_deploy_proxy_service_owner_password }}@postgres:5432/proxy_service"
+  # Stays below the tenant's CONNECTION_LIMIT together with the default pool of 5.
+  APP_POSTGRES_ORM__MAX_OVERFLOW: "5"
+  APP_ALLOWED_HOSTS: '["proxy.uye.rocks","proxy-service"]'
+  # The port is bound to loopback, so only infra-edge and proxy-net containers reach it.
+  FORWARDED_ALLOW_IPS: "*"

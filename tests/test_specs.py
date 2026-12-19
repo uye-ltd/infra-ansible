@@ -39,6 +39,7 @@ EXPECTED = {
     'rabbitmq.yml': ('rabbitmq', 'infra-rabbitmq'),
     'uyepress-server.yml': ('uyepress-server', 'uyepress'),
     'uyepress-client.yml': ('uyepress-client', 'uyepress'),
+    'proxy-service.yml': ('proxy-service', 'proxy-service'),
 }
 TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy-node.yml'}
 # Host access is allowed only where the service cannot work without it, and only read-only.
@@ -180,6 +181,23 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertEqual([n for n in client_nets if not internal[n]], ['uyepress-public'])
         self.assertFalse(server_nets & {'uyepress-public'})
 
+    def test_proxy_service_is_loopback_only_and_consumers_have_no_egress(self):
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        internal = {r['name']: r.get('internal') for r in catalog['uye_deploy_networks']}
+        config = compose_config('proxy-service', COMPOSE / 'proxy-service.yml')
+        service = config['services']['proxy-service']
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                         [('127.0.0.1', '8013', 8000)])
+        self.assertTrue(service['read_only'])
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        self.assertNotIn('environment', service)
+        networks = {config['networks'][n]['name'] for n in service['networks']}
+        self.assertEqual(networks, {'proxy-net', 'proxy-egress', 'postgres-net'})
+        self.assertTrue(internal['proxy-net'])
+        self.assertFalse(internal['proxy-egress'])
+        # The encryption key is seeded once; a managed value would overwrite it.
+        self.assertNotIn('APP_ENCRYPTION_KEY', catalog['uye_deploy_proxy_service_managed_env'])
+
     def test_uyepress_operator_env_cannot_override_managed_keys(self):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
         reserved = set(catalog['uye_deploy_uyepress_reserved_keys'])
@@ -195,16 +213,18 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
+        if flags.get('proxy_service'):
+            active.append(catalog['uye_deploy_group_proxy_service'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True)
+                              uyepress=True, proxy_service=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'infra-observability', 'infra-telemetry', 'infra-mongodb',
-                          'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress'])
+                          'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 8)
+            self.assertEqual(len(executor.allowlist()), 9)
         for group in targets['groups']:
             for item in group['images']:
                 self.assertEqual(set(item) - {'secrets'}, {'key', 'repo', 'project', 'service', 'manifest', 'health'})

@@ -39,6 +39,7 @@ wireguard_dnsmasq_internal_names:
   - filebrowser.uye.rocks
   - portainer.uye.rocks
   - shm.uye.rocks
+  - proxy.uye.rocks
 # Keep the VPN upstream independent of the router's LAN DNS overrides.
 wireguard_upstream_dns: "8.8.8.8"
 wireguard_lan_dns_enabled: true
@@ -91,6 +92,8 @@ uye_deploy_mongodb_enabled: true
 uye_deploy_rabbitmq_enabled: true
 # First application group; install with playbooks/uyepress.yml (needs the Postgres tenant).
 uye_deploy_uyepress_enabled: true
+# Install with playbooks/proxy-service.yml (needs the Postgres tenant).
+uye_deploy_proxy_service_enabled: true
 
 # storage
 storage_mounts:
