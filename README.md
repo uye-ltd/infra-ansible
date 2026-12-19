@@ -327,7 +327,7 @@ ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade
 Compose project `uyepress`, reconciled after infra-postgres and infra-edge. Networks:
 `uyepress-net` (internal: client to server only), `uyepress-public` (client only; carries
 `127.0.0.1:8012`, since Docker does not publish ports of containers attached only to internal
-networks) and `uyepress-egress` (server only; outbound Telegram, Spotify and deadwax calls).
+networks) and `uyepress-egress` (server only; outbound Telegram, Spotify and uyedig calls).
 The server also joins `postgres-net` and is never published. Volume `uyepress_data` is `/data`.
 
 `/etc/uye-deploy/secrets/uyepress.env` (root, 0600) is built on the server by

@@ -141,7 +141,7 @@ uye_deploy_networks:
   - {name: portainer-net, owner: infra-portainer, subnet: 172.21.0.0/24, internal: false, create: false}
   # uyepress: client<->server only (no egress); the client's published port needs a non-internal
   # network (Docker does not publish ports of containers attached only to internal networks);
-  # the server's outbound calls (Telegram, Spotify, deadwax sources) use their own network.
+  # the server's outbound calls (Telegram, Spotify, uyedig sources) use their own network.
   - {name: uyepress-net, owner: uyepress, internal: true}
   - {name: uyepress-public, owner: uyepress, internal: false}
   - {name: uyepress-egress, owner: uyepress, internal: false}
