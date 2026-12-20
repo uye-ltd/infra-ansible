@@ -276,6 +276,12 @@ def deploy(item, release_digest, image_id, rollback=None):
             except DeployError as exc:
                 raise DeployError("update failed; signed rollback also failed") from exc
             raise DeployError("update failed; previous signed digest restored")
+        if item["project"] == "infra-postgres" and item["service"] == "pgbouncer":
+            try:
+                run(["docker", "compose", "--project-name", item["project"],
+                     "-f", str(rendered), "stop", item["service"]])
+            except DeployError as exc:
+                raise DeployError("initial PgBouncer update failed; could not stop container") from exc
         raise
 
 
@@ -340,7 +346,15 @@ def reconcile(group, check=False):
             raise DeployError("digest signature mismatch")
         digests[item["key"]] = current
     if previous and previous["sha"] == release and previous["digests"] != digests:
-        raise DeployError("accepted SHA tag was retargeted")
+        old_digests = previous["digests"]
+        adds_pooler = (
+            group["name"] == "infra-postgres"
+            and set(old_digests) == {"postgres", "pg-backup"}
+            and set(digests) == {"postgres", "pg-backup", "pgbouncer"}
+            and all(digests[key] == value for key, value in old_digests.items())
+        )
+        if not adds_pooler:
+            raise DeployError("accepted SHA tag was retargeted")
     ids = {item["key"]: pull_and_inspect(item["repo"], digests[item["key"]], release)
            for item in group["images"]}
     if check:
@@ -366,6 +380,12 @@ def reconcile(group, check=False):
                 applied.append((item, rollback))
         if group["name"] == "infra-postgres":
             postgres_provision()
+            if "pgbouncer" in digests:
+                try:
+                    pooler = container("infra-postgres", "pgbouncer")
+                    run(["docker", "exec", pooler["Id"], "/usr/local/bin/check-tenants", "--reload"])
+                except (DeployError, KeyError) as exc:
+                    raise DeployError("PgBouncer tenant connection check failed") from exc
     except DeployError as exc:
         rollback_failed = False
         for item, rollback in reversed(applied):
@@ -374,6 +394,12 @@ def reconcile(group, check=False):
                 try:
                     deploy(item, old_digest, old_id)
                 except DeployError:
+                    rollback_failed = True
+            elif group["name"] == "infra-postgres" and item["key"] == "pgbouncer":
+                try:
+                    pooler = container("infra-postgres", "pgbouncer")
+                    run(["docker", "stop", pooler["Id"]])
+                except (DeployError, KeyError):
                     rollback_failed = True
         if rollback_failed:
             raise DeployError("release failed; signed group rollback incomplete") from exc

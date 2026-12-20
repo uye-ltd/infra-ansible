@@ -148,3 +148,64 @@
     mode: '0600'
   no_log: true
   when: not (ansible_check_mode and not uye_deploy_pg_secret.stat.exists)
+
+- name: Create the dedicated PgBouncer secret group
+  ansible.builtin.group:
+    name: uye-pgbouncer
+    system: true
+  register: uye_deploy_pgbouncer_group
+
+- name: Create the PgBouncer secret directory
+  ansible.builtin.file:
+    path: /etc/uye-deploy/secrets/pgbouncer
+    state: directory
+    owner: root
+    group: uye-pgbouncer
+    mode: '0750'
+  when: uye_deploy_pgbouncer_group.gid is defined
+
+- name: Validate exactly one app password per tenant for PgBouncer
+  ansible.builtin.assert:
+    that:
+      - tenant is match('^[a-z][a-z0-9-]{0,47}(?<!-)$')
+      - tenant != 'pgbouncer'
+      - matches | length == 1
+      - matches[0] is match('^[0-9a-f]{64}$')
+  vars:
+    tenant: "{{ item | basename | splitext | first }}"
+    key: "TENANT_{{ tenant | replace('-', '_') | upper }}_APP_PASSWORD"
+    matches: "{{ uye_deploy_pg_env.content | b64decode | regex_findall('(?m)^' ~ key ~ '=([^\r\n]*)$') }}"
+  loop: "{{ lookup('ansible.builtin.fileglob', playbook_dir + '/../../infra-postgres/postgres/tenants/*.conf', wantlist=True) | sort }}"
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Install PgBouncer app credentials
+  ansible.builtin.copy:
+    content: |
+      {% for path in lookup('ansible.builtin.fileglob', playbook_dir + '/../../infra-postgres/postgres/tenants/*.conf', wantlist=True) | sort %}
+      {% set db = path | basename | splitext | first | replace('-', '_') %}
+      {% set key = 'TENANT_' ~ (db | upper) ~ '_APP_PASSWORD' %}
+      {% set password = (uye_deploy_pg_env.content | b64decode | regex_findall('(?m)^' ~ key ~ '=([0-9a-f]{64})$')) | first %}
+      "{{ db }}_app" "{{ password }}"
+      {% endfor %}
+    dest: /etc/uye-deploy/secrets/pgbouncer/userlist.txt
+    owner: root
+    group: uye-pgbouncer
+    mode: '0640'
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Render trusted PgBouncer Compose manifest
+  ansible.builtin.template:
+    src: compose/pgbouncer.yml.j2
+    dest: /etc/uye-deploy/compose/pgbouncer.yml
+    owner: root
+    group: root
+    mode: '0644'
+  when: uye_deploy_pgbouncer_group.gid is defined
+
+- name: Check PgBouncer before applying pooled application DSNs
+  ansible.builtin.command:
+    argv: [docker, exec, infra-postgres-pgbouncer-1, /usr/local/bin/check-tenants]
+  changed_when: false
+  when: not ansible_check_mode and uye_deploy_postgres_pgbouncer_runtime_enabled | bool

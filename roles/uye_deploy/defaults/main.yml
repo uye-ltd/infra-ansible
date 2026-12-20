@@ -1,6 +1,8 @@
 ---
 uye_deploy_github_org: ""
 uye_deploy_postgres_enabled: false
+uye_deploy_postgres_pgbouncer_runtime_enabled: false
+uye_deploy_postgres_runtime_endpoint: "{{ (uye_deploy_postgres_pgbouncer_runtime_enabled | bool) | ternary('pgbouncer:6432', 'postgres:5432') }}"
 uye_deploy_observability_enabled: false
 uye_deploy_telemetry_enabled: false
 uye_deploy_mongodb_enabled: false

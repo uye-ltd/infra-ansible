@@ -80,6 +80,36 @@ class ReleasePolicyTest(unittest.TestCase):
             module.reconcile(group())
         self.assertFalse(self.commands)
 
+    def test_same_postgres_sha_can_add_only_the_verified_pooler(self):
+        items = [dict(key=key, repo=f"ghcr.io/uye-ltd/{key}")
+                 for key in ("postgres", "pg-backup", "pgbouncer")]
+        release = dict(group(items), name="infra-postgres", github_repo="uye-ltd/infra-postgres")
+        state = self.state / "infra-postgres.json"
+        state.write_text(json.dumps({"sha": B, "digests": {"postgres": DB, "pg-backup": DB}}))
+        result = module.reconcile(release, check=True)
+        self.assertEqual(result["digests"]["pgbouncer"], DB)
+        state.write_text(json.dumps({"sha": B, "digests": {"postgres": DA, "pg-backup": DB}}))
+        with self.assertRaisesRegex(module.DeployError, "retargeted"):
+            module.reconcile(release, check=True)
+
+    def test_postgres_pooler_check_failure_rolls_back_release_after_provisioning(self):
+        items = [dict(key=key, repo=f"ghcr.io/uye-ltd/{key}", service=key)
+                 for key in ("postgres", "pg-backup", "pgbouncer")]
+        release = dict(group(items), name="infra-postgres", github_repo="uye-ltd/infra-postgres")
+        events = []
+        def check(argv):
+            events.append(argv)
+            raise module.DeployError("failed")
+        with patch.object(module, "postgres_provision", side_effect=lambda: events.append("provision")), \
+             patch.object(module, "container", return_value={"Id": "pooler"}), \
+             patch.object(module, "run", side_effect=check):
+            with self.assertRaisesRegex(module.DeployError, "PgBouncer tenant connection check failed"):
+                module.reconcile(release)
+        self.assertEqual(events, ["provision", ["docker", "exec", "pooler",
+                                                 "/usr/local/bin/check-tenants", "--reload"]])
+        self.assertEqual([call[0]["key"] for call in self.commands],
+                         ["postgres", "pg-backup", "pgbouncer", "pgbouncer", "pg-backup", "postgres"])
+
     def test_latest_mismatch_never_mutates(self):
         self.mocks[2].side_effect = [DB, DA]
         with self.assertRaisesRegex(module.DeployError, 'latest does not match'):

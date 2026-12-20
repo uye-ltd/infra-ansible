@@ -282,7 +282,7 @@ so existing data is reused. Every external resource is declared once in `uye_dep
 `tests/test_resources.py` keeps the list equal to the manifests. New resources get
 `uye.owner` and `uye.managed-by` labels (existing ones are only reported, Docker cannot relabel).
 `create: false` entries (edge certs, portainer data and network) must already exist and are
-asserted, not created. Postgres resources are created by `postgres.yml` after the release pair
+asserted, not created. Postgres resources are created by `postgres.yml` after the release group
 verifies. Telemetry manifests are rendered from templates with the host's
 `docker` and `systemd-journal` GIDs.
 
@@ -299,6 +299,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | File | Contents |
 |---|---|
 | `postgres-tenants.env`, `postgres-superuser` | Postgres superuser and tenant passwords |
+| `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
 | `mongodb-users.env` | `MONGO_USER_<NAME>` per `infra-mongodb/mongodb/users/<name>.json` |

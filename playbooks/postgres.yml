@@ -1,5 +1,5 @@
 ---
-# First install of the Postgres release pair. The timer stays stopped until the
+# First install of the Postgres release group. The timer stays stopped until the
 # initial backup succeeds; later runs of uye-deploy.yml keep Postgres enabled
 # through inventory (uye_deploy_postgres_enabled).
 - name: Install trusted Postgres release and provision tenants
@@ -18,7 +18,7 @@
     - uye_deploy
 
   tasks:
-    - name: Verify Postgres release pair before creating resources
+    - name: Verify Postgres release group before creating resources
       ansible.builtin.command:
         argv: [/usr/local/libexec/uye-deploy, --check, --target, infra-postgres]
       changed_when: false
@@ -36,9 +36,10 @@
       loop:
         - /etc/uye-deploy/compose/postgres.yml
         - /etc/uye-deploy/compose/postgres-backup.yml
+        - /etc/uye-deploy/compose/pgbouncer.yml
       changed_when: false
 
-    - name: Apply signed Postgres and backup release
+    - name: Apply signed Postgres, backup and PgBouncer release
       ansible.builtin.command:
         argv: [/usr/local/libexec/uye-deploy, --target, infra-postgres]
       changed_when: true
