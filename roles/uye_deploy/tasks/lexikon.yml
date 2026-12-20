@@ -65,7 +65,7 @@
       APP_ALLOWED_HOSTS: '["lexikon.uye.rocks","localhost","127.0.0.1"]'
       APP_SESSION_COOKIE_SECURE: "true"
       FORWARDED_ALLOW_IPS: "*"
-      APP_POSTGRES_ORM__DSN: "postgresql+psycopg://lexikon_app:{{ uye_deploy_lexikon_app_password }}@postgres:5432/lexikon"
+      APP_POSTGRES_ORM__DSN: "postgresql+psycopg://lexikon_app:{{ uye_deploy_lexikon_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/lexikon"
       APP_POSTGRES_ORM__MIGRATION_DSN: "postgresql+psycopg://lexikon_owner:{{ uye_deploy_lexikon_owner_password }}@postgres:5432/lexikon"
       APP_POSTGRES_ORM__MAX_OVERFLOW: "5"
       APP_EXTERNAL_API_PROXY_URL: "http://proxy-service:3128"

@@ -95,6 +95,11 @@
 
 # Resources, secrets, snapshots and rendered manifests must exist before targets.json lists
 # a group: the executor rejects the whole allowlist when a listed manifest is missing.
+- name: Require the Postgres release group for pooled runtime DSNs
+  ansible.builtin.assert:
+    that: uye_deploy_postgres_enabled | bool
+  when: uye_deploy_postgres_pgbouncer_runtime_enabled | bool
+
 - name: Install Postgres provision inputs when enabled
   ansible.builtin.include_tasks: postgres.yml
   when: uye_deploy_postgres_enabled | bool

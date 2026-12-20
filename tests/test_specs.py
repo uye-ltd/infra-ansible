@@ -27,6 +27,7 @@ EXPECTED = {
     'portainer.yml': ('portainer', 'infra-portainer'),
     'postgres.yml': ('postgres', 'infra-postgres'),
     'postgres-backup.yml': ('postgres-backup', 'infra-postgres'),
+    'pgbouncer.yml': ('pgbouncer', 'infra-postgres'),
     'prometheus.yml': ('prometheus', 'infra-observability'),
     'loki.yml': ('loki', 'infra-observability'),
     'tempo.yml': ('tempo', 'infra-observability'),
@@ -48,6 +49,7 @@ EXPECTED = {
 TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy-node.yml'}
 # Host access is limited to the required mounts for each service.
 ALLOWED_BINDS = {
+    'pgbouncer.yml': {'/etc/uye-deploy/secrets/pgbouncer'},
     'docker-proxy.yml': {'/var/run/docker.sock'},
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
     'shm-api.yml': {'/home/rwrotson/shm/config', '/home/rwrotson/shm/data/shm', '/home/rwrotson/shm/data/shm-demo'},
@@ -89,6 +91,10 @@ class TrustedSpecsTest(unittest.TestCase):
                 {'source': '/home/rwrotson/shm/data/shm-demo', 'target': '/app/data/shm-demo', 'read_only': False},
             ]
             path.write_text(render(TEMPLATES / 'shm-api.yml.j2', uye_deploy_shm_api_mounts=mounts))
+            return path
+        if filename == 'pgbouncer.yml':
+            path = self.rendered / filename
+            path.write_text(render(TEMPLATES / 'pgbouncer.yml.j2', uye_deploy_pgbouncer_group={'gid': 989}))
             return path
         if filename in TELEMETRY:
             path = self.rendered / filename
@@ -145,6 +151,14 @@ class TrustedSpecsTest(unittest.TestCase):
         node = compose_config('infra-telemetry', self.manifest('alloy-node.yml'))['services']['alloy-node']
         self.assertEqual(proxy['group_add'], ['988'])
         self.assertEqual(node['group_add'], ['101'])
+
+    def test_pgbouncer_secret_mount_and_port_are_private(self):
+        service = compose_config('infra-postgres', self.manifest('pgbouncer.yml'))['services']['pgbouncer']
+        self.assertNotIn('ports', service)
+        self.assertNotIn('secrets', service)
+        self.assertEqual(service['group_add'], ['989'])
+        self.assertEqual(service['volumes'][0]['target'], '/run/pgbouncer-auth')
+        self.assertFalse(service['volumes'][0]['bind']['create_host_path'])
 
     def test_grafana_secrets_come_from_executor_environment(self):
         config = compose_config('infra-observability', COMPOSE / 'grafana.yml')

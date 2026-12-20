@@ -87,6 +87,7 @@ uye_deploy_github_org: uye-ltd
 # reruns. playbooks/postgres.yml overrides the timer to stopped during install.
 uye_deploy_timer_enabled: true
 uye_deploy_postgres_enabled: true
+uye_deploy_postgres_pgbouncer_runtime_enabled: true
 uye_deploy_observability_enabled: true
 uye_deploy_telemetry_enabled: true
 uye_deploy_mongodb_enabled: true

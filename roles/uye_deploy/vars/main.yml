@@ -24,6 +24,14 @@ uye_deploy_group_postgres:
       health: running
       secrets: {POSTGRES_PASSWORD: /etc/uye-deploy/secrets/postgres-superuser}
 
+    - key: pgbouncer
+      repo: ghcr.io/uye-ltd/pgbouncer
+      project: infra-postgres
+      service: pgbouncer
+      manifest: pgbouncer.yml
+      template: true
+      health: healthy
+
 uye_deploy_group_observability:
   name: infra-observability
   github_repo: uye-ltd/infra-observability
@@ -162,7 +170,7 @@ uye_deploy_networks:
   - {name: shm_default, owner: shm, internal: false, create: false}
 
 # Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
-# creates its resources only after the signed release pair verifies, via
+# creates its resources only after the signed release group verifies, via
 # uye_deploy_resource_owners. Edge and portainer are always enabled.
 uye_deploy_resource_owner_enabled:
   infra-postgres: "{{ uye_deploy_postgres_enabled | bool }}"
@@ -183,7 +191,7 @@ uye_deploy_resource_deferred_owners: [infra-postgres]
 uye_deploy_uyepress_env_path: /etc/uye-deploy/secrets/uyepress.env
 uye_deploy_uyepress_managed_env:
   UYEPRESS_ENVIRONMENT: production
-  UYEPRESS_DATABASE__URL: "postgresql+asyncpg://uyepress_app:{{ uye_deploy_uyepress_app_password }}@postgres:5432/uyepress"
+  UYEPRESS_DATABASE__URL: "postgresql+asyncpg://uyepress_app:{{ uye_deploy_uyepress_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/uyepress"
   UYEPRESS_DATABASE__MIGRATION_URL: "postgresql+psycopg://uyepress_owner:{{ uye_deploy_uyepress_owner_password }}@postgres:5432/uyepress"
   UYEPRESS_PUBLIC_BASE_URL: https://press.uye.rocks
   UYEPRESS_ALLOWED_HOSTS: '["press.uye.rocks","uyepress-server","localhost","127.0.0.1"]'
@@ -204,7 +212,7 @@ uye_deploy_uyepress_reserved_keys:
 uye_deploy_proxy_service_env_path: /etc/uye-deploy/secrets/proxy-service.env
 uye_deploy_proxy_service_managed_env:
   APP_ENVIRONMENT: production
-  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://proxy_service_app:{{ uye_deploy_proxy_service_app_password }}@postgres:5432/proxy_service"
+  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://proxy_service_app:{{ uye_deploy_proxy_service_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/proxy_service"
   APP_POSTGRES_ORM__MIGRATION_DSN: "postgresql+psycopg://proxy_service_owner:{{ uye_deploy_proxy_service_owner_password }}@postgres:5432/proxy_service"
   # Stays below the tenant's CONNECTION_LIMIT together with the default pool of 5.
   APP_POSTGRES_ORM__MAX_OVERFLOW: "5"

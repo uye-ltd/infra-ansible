@@ -1,0 +1,18 @@
+services:
+  pgbouncer:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    stop_signal: SIGINT
+    group_add: ["{{ uye_deploy_pgbouncer_group.gid }}"]
+    volumes:
+      - type: bind
+        source: /etc/uye-deploy/secrets/pgbouncer
+        target: /run/pgbouncer-auth
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [postgres-net]
+networks:
+  postgres-net:
+    external: true
+    name: postgres-net
