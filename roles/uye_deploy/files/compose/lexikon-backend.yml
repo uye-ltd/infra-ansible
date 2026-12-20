@@ -1,0 +1,28 @@
+services:
+  backend:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    init: true
+    env_file: /etc/uye-deploy/secrets/lexikon.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    ports: ["127.0.0.1:8014:8000"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks: [postgres, proxies]
+networks:
+  postgres:
+    external: true
+    name: postgres-net
+  proxies:
+    external: true
+    name: proxy-net

@@ -23,6 +23,16 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 SECRET_FILE = re.compile(r"[a-z0-9][a-z0-9.-]*")
+PERSONAL_TARGETS = {
+    "lexikon": (
+        ("backend", "ghcr.io/rwrotson/lexikon-backend", "lexikon", "backend", "lexikon-backend.yml"),
+        ("web", "ghcr.io/rwrotson/lexikon-web", "lexikon", "web", "lexikon-web.yml"),
+    ),
+    "shm": (
+        ("api", "ghcr.io/rwrotson/shm-api", "shm", "api", "shm-api.yml"),
+        ("web", "ghcr.io/rwrotson/shm-web", "shm", "web", "shm-web.yml"),
+    ),
+}
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/var/lib/uye-deploy", "LANG": "C"}
 
 
@@ -161,7 +171,16 @@ def allowlist():
         if name in names or not re.fullmatch(r"[a-z0-9-]+", name):
             raise DeployError("invalid group name")
         names.add(name)
-        if not re.fullmatch(r"uye-ltd/[a-z0-9-]+", repo) or workflow not in ("ci.yml", "deploy.yml"):
+        personal = PERSONAL_TARGETS.get(name)
+        if personal:
+            if repo != f"rwrotson/{name}" or workflow != "deploy.yml":
+                raise DeployError("invalid personal GitHub source")
+            mappings = tuple((item.get("key"), item.get("repo"), item.get("project"), item.get("service"),
+                              item.get("manifest")) for item in group["images"])
+            allowed = tuple((*item[:-1], str(COMPOSE_DIR / item[-1])) for item in personal)
+            if mappings != allowed or any(item.get("health") != "healthy" for item in group["images"]):
+                raise DeployError("invalid personal deployment mapping")
+        elif not re.fullmatch(r"uye-ltd/[a-z0-9-]+", repo) or workflow not in ("ci.yml", "deploy.yml"):
             raise DeployError("invalid GitHub source")
         if not group["images"]:
             raise DeployError("empty release group")
@@ -171,14 +190,14 @@ def allowlist():
             if key in keys or not re.fullmatch(r"[a-z0-9-]+", key):
                 raise DeployError("invalid image key")
             keys.add(key)
-            if not re.fullmatch(r"ghcr\.io/uye-ltd/[a-z0-9-]+", item["repo"]):
+            if not personal and not re.fullmatch(r"ghcr\.io/uye-ltd/[a-z0-9-]+", item["repo"]):
                 raise DeployError("image outside GHCR allowlist")
             if "service" in item:
                 for field in ("project", "service"):
                     if not re.fullmatch(r"[a-z0-9-]+", item[field]):
                         raise DeployError("invalid Compose target")
                 manifest = Path(item["manifest"])
-                if not str(manifest).startswith("/etc/uye-deploy/compose/"):
+                if not str(manifest).startswith(str(COMPOSE_DIR) + "/"):
                     raise DeployError("manifest outside trusted directory")
                 trusted(manifest)
             declared = item.get("secrets", {})

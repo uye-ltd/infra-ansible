@@ -1,0 +1,28 @@
+services:
+  api:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    stop_grace_period: 5s
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      SHM_DEMO: "0"
+      SHM_CONFIG: /app/config/setup.toml
+      SHM_DATA_ROOT: /app/data
+      TZ: UTC
+    volumes:
+{% for item in uye_deploy_shm_api_mounts %}
+      - type: bind
+        source: {{ item.source | tojson }}
+        target: {{ item.target | tojson }}
+        read_only: {{ item.read_only | tojson }}
+        bind:
+          create_host_path: false
+{% endfor %}
+networks:
+  default:
+    external: true
+    name: shm_default

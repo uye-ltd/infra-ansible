@@ -8,3 +8,7 @@ uye_deploy_rabbitmq_enabled: false
 uye_deploy_uyepress_enabled: false
 uye_deploy_proxy_service_enabled: false
 uye_deploy_timer_enabled: false
+uye_deploy_lexikon_enabled: false
+uye_deploy_shm_enabled: false
+uye_deploy_lexikon_deepl_api_key: ""
+uye_deploy_lexikon_wiktionary_user_agent: ""
