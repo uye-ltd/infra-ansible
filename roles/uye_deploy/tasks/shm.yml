@@ -1,0 +1,24 @@
+---
+- name: Inspect existing SHM bind directories
+  ansible.builtin.stat:
+    path: "{{ item.source }}"
+  loop: "{{ uye_deploy_shm_api_mounts }}"
+  register: uye_deploy_shm_mounts
+
+- name: Require existing SHM bind directories
+  ansible.builtin.assert:
+    that:
+      - item.item.source is regex('^/[^$\n\r]+$')
+      - item.stat.isdir | default(false)
+    fail_msg: "SHM mount {{ item.item.source }} must already exist as an absolute directory"
+  loop: "{{ uye_deploy_shm_mounts.results }}"
+  loop_control:
+    label: "{{ item.item.target }}"
+
+- name: Install trusted SHM API manifest
+  ansible.builtin.template:
+    src: compose/shm-api.yml.j2
+    dest: /etc/uye-deploy/compose/shm-api.yml
+    owner: root
+    group: root
+    mode: '0644'

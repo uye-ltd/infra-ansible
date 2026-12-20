@@ -39,6 +39,7 @@ wireguard_dnsmasq_internal_names:
   - filebrowser.uye.rocks
   - portainer.uye.rocks
   - shm.uye.rocks
+  - lexikon.uye.rocks
   - proxy.uye.rocks
 # Keep the VPN upstream independent of the router's LAN DNS overrides.
 wireguard_upstream_dns: "8.8.8.8"
@@ -94,6 +95,13 @@ uye_deploy_rabbitmq_enabled: true
 uye_deploy_uyepress_enabled: true
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
 uye_deploy_proxy_service_enabled: true
+# Enable each group after its public signed images and first rollout inputs are ready.
+uye_deploy_lexikon_enabled: false
+uye_deploy_shm_enabled: false
+uye_deploy_shm_config_path: /home/rwrotson/shm/config
+uye_deploy_shm_data_path: /home/rwrotson/shm/data/shm
+uye_deploy_shm_demo_data_path: /home/rwrotson/shm/data/shm-demo
+uye_deploy_lexikon_wiktionary_user_agent: "Lexikon/1.0 ({{ edge_cert_email }})"
 
 # storage
 storage_mounts:

@@ -158,6 +158,8 @@ uye_deploy_networks:
   # proxy-egress carries its proxy checks and the published loopback port.
   - {name: proxy-net, owner: proxy-service, internal: true}
   - {name: proxy-egress, owner: proxy-service, internal: false}
+  - {name: lexikon-web-net, owner: lexikon, internal: false}
+  - {name: shm_default, owner: shm, internal: false, create: false}
 
 # Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
 # creates its resources only after the signed release pair verifies, via
@@ -172,6 +174,8 @@ uye_deploy_resource_owner_enabled:
   infra-portainer: true
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
   proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
+  lexikon: "{{ uye_deploy_lexikon_enabled | bool }}"
+  shm: "{{ uye_deploy_shm_enabled | bool }}"
 uye_deploy_resource_deferred_owners: [infra-postgres]
 
 # uyepress server environment (tasks/uyepress.yml). Managed values are rewritten every run;
@@ -207,3 +211,28 @@ uye_deploy_proxy_service_managed_env:
   APP_ALLOWED_HOSTS: '["proxy.uye.rocks","proxy-service"]'
   # The port is bound to loopback, so only infra-edge and proxy-net containers reach it.
   FORWARDED_ALLOW_IPS: "*"
+
+uye_deploy_group_lexikon:
+  name: lexikon
+  github_repo: rwrotson/lexikon
+  workflow: deploy.yml
+  images:
+    - {key: backend, repo: ghcr.io/rwrotson/lexikon-backend, project: lexikon, service: backend,
+       manifest: lexikon-backend.yml, health: healthy}
+    - {key: web, repo: ghcr.io/rwrotson/lexikon-web, project: lexikon, service: web,
+       manifest: lexikon-web.yml, health: healthy}
+
+uye_deploy_group_shm:
+  name: shm
+  github_repo: rwrotson/shm
+  workflow: deploy.yml
+  images:
+    - {key: api, repo: ghcr.io/rwrotson/shm-api, project: shm, service: api,
+       manifest: shm-api.yml, template: true, health: healthy}
+    - {key: web, repo: ghcr.io/rwrotson/shm-web, project: shm, service: web,
+       manifest: shm-web.yml, health: healthy}
+
+uye_deploy_shm_api_mounts:
+  - {source: "{{ uye_deploy_shm_config_path }}", target: /app/config, read_only: true}
+  - {source: "{{ uye_deploy_shm_data_path }}", target: /app/data/shm, read_only: false}
+  - {source: "{{ uye_deploy_shm_demo_data_path }}", target: /app/data/shm-demo, read_only: false}

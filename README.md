@@ -15,7 +15,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress and proxy-service applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -270,6 +270,8 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | infra-portainer | always | portainer | none |
 | uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
 | proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
+| lexikon | `uye_deploy_lexikon_enabled` | Lexikon backend and web (`deploy.yml` workflow) | none |
+| shm | `uye_deploy_shm_enabled` | SHM API and web (`deploy.yml` workflow) | none |
 
 User sync hooks run after the release is accepted. A failure marks the group
 `error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
@@ -369,6 +371,35 @@ rewritten every run. A changed file recreates the service with the same signed d
 Order: merge `infra-postgres/postgres/tenants/proxy-service.conf` and run `postgres.yml`, then
 `edge-prepare.yml` (certificate) and `wireguard.yml` (DNS), then `proxy-service.yml`. Merge the
 infra-edge site last.
+
+### Lexikon and SHM releases
+
+The executor accepts `rwrotson/lexikon` and `rwrotson/shm` with the exact `deploy.yml`
+identity on `main` and fixed image mappings. The two repositories and four GHCR
+packages are public, so the executor reads them without credentials. Enable the
+corresponding inventory flags after preparing the prerequisites below.
+
+- **Lexikon** requires the `lexikon` Postgres tenant provisioned by `postgres.yml`.
+  Before starting Lexikon, assign the existing `lexikon` proxy group to the
+  `lexikon-backend` consumer in proxy-service. The backend forwards external
+  API requests through `http://proxy-service:3128`. It uses the app role for
+  requests and the owner role for migrations. Save the generated `APP_TOKEN_SECRET` from
+  `/etc/uye-deploy/secrets/lexikon.env` with the backups. Supply the DeepL key through
+  `uye_deploy_lexikon_deepl_api_key`. Ansible supplies the Wiktionary contact user agent
+  from inventory. Run `edge-prepare.yml` for the TLS certificate and `wireguard.yml`
+  for internal DNS. The edge routes the API to `127.0.0.1:8014` and the SPA to
+  `127.0.0.1:8015`.
+- **SHM** uses the existing Compose project `shm`, network `shm_default` and the three
+  bind paths defined in host inventory. Only `api` and `web` are signed release targets.
+  For the first signed cutover, run `uye-deploy.yml` with `-e uye_deploy_timer_enabled=false`.
+  Once that succeeds, stop only `api` and `web` in the legacy SHM checkout so the executor
+  can adopt them without needing unsigned rollback images. Keep the legacy images and
+  Compose checkout until the signed API and web are healthy. The web container publishes
+  `127.0.0.1:8088` for the existing edge site.
+
+Run `sudo /usr/local/libexec/uye-deploy --target GROUP` to apply the release and
+`sudo /usr/local/libexec/uye-deploy --audit-current --target GROUP` to verify what's
+running. Resume the timer after the first cutover.
 
 ### Setting up the GitHub App for private repos
 

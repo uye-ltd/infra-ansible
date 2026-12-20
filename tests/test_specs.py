@@ -40,12 +40,17 @@ EXPECTED = {
     'uyepress-server.yml': ('uyepress-server', 'uyepress'),
     'uyepress-client.yml': ('uyepress-client', 'uyepress'),
     'proxy-service.yml': ('proxy-service', 'proxy-service'),
+    'lexikon-backend.yml': ('backend', 'lexikon'),
+    'lexikon-web.yml': ('web', 'lexikon'),
+    'shm-api.yml': ('api', 'shm'),
+    'shm-web.yml': ('web', 'shm'),
 }
 TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy-node.yml'}
-# Host access is allowed only where the service cannot work without it, and only read-only.
+# Host access is limited to the required mounts for each service.
 ALLOWED_BINDS = {
     'docker-proxy.yml': {'/var/run/docker.sock'},
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
+    'shm-api.yml': {'/home/rwrotson/shm/config', '/home/rwrotson/shm/data/shm', '/home/rwrotson/shm/data/shm-demo'},
 }
 NETWORK_MODE = {'edge.yml': 'host', 'alloy-node.yml': 'host', 'docker-proxy.yml': 'none'}
 CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
@@ -76,6 +81,15 @@ class TrustedSpecsTest(unittest.TestCase):
         self.rendered = Path(self.tmp.name)
 
     def manifest(self, filename):
+        if filename == 'shm-api.yml':
+            path = self.rendered / filename
+            mounts = [
+                {'source': '/home/rwrotson/shm/config', 'target': '/app/config', 'read_only': True},
+                {'source': '/home/rwrotson/shm/data/shm', 'target': '/app/data/shm', 'read_only': False},
+                {'source': '/home/rwrotson/shm/data/shm-demo', 'target': '/app/data/shm-demo', 'read_only': False},
+            ]
+            path.write_text(render(TEMPLATES / 'shm-api.yml.j2', uye_deploy_shm_api_mounts=mounts))
+            return path
         if filename in TELEMETRY:
             path = self.rendered / filename
             path.write_text(render(TEMPLATES / (filename + '.j2'), **GIDS))
@@ -109,7 +123,9 @@ class TrustedSpecsTest(unittest.TestCase):
                 self.assertEqual(set(service.get('cap_add', [])), CAP_ADD.get(filename, set()))
                 binds = [mount for mount in service.get('volumes', []) if mount['type'] == 'bind']
                 self.assertEqual({mount['source'] for mount in binds}, ALLOWED_BINDS.get(filename, set()))
-                self.assertTrue(all(mount.get('read_only') for mount in binds))
+                for mount in binds:
+                    writable = filename == 'shm-api.yml' and mount['target'] in {'/app/data/shm', '/app/data/shm-demo'}
+                    self.assertEqual(mount.get('read_only', False), not writable)
                 for mount in service.get('volumes', []):
                     if filename != 'docker-proxy.yml':
                         self.assertNotIn('docker.sock', json.dumps(mount))
@@ -198,6 +214,23 @@ class TrustedSpecsTest(unittest.TestCase):
         # The encryption key is seeded once; a managed value would overwrite it.
         self.assertNotIn('APP_ENCRYPTION_KEY', catalog['uye_deploy_proxy_service_managed_env'])
 
+    def test_personal_ports_are_loopback_and_shm_preserves_its_project_network(self):
+        for manifest, service_name, project, published, target in (
+            ('lexikon-backend.yml', 'backend', 'lexikon', '8014', 8000),
+            ('lexikon-web.yml', 'web', 'lexikon', '8015', 8080),
+            ('shm-web.yml', 'web', 'shm', '8088', 80),
+        ):
+            with self.subTest(manifest=manifest):
+                config = compose_config(project, self.manifest(manifest))
+                service = config['services'][service_name]
+                self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                                 [('127.0.0.1', published, target)])
+        api = compose_config('shm', self.manifest('shm-api.yml'))
+        self.assertEqual(api['networks']['default']['name'], 'shm_default')
+        self.assertEqual(api['services']['api']['environment']['MQTT_HOST'], 'mosquitto')
+        self.assertTrue(all(not mount['bind']['create_host_path']
+                            for mount in api['services']['api']['volumes']))
+
     def test_uyepress_operator_env_cannot_override_managed_keys(self):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
         reserved = set(catalog['uye_deploy_uyepress_reserved_keys'])
@@ -213,23 +246,40 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        if flags.get('proxy_service'):
-            active.append(catalog['uye_deploy_group_proxy_service'])
+        for name in ('proxy_service', 'lexikon', 'shm'):
+            if flags.get(name):
+                active.append(catalog[f'uye_deploy_group_{name}'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True, proxy_service=True)
+                              uyepress=True, proxy_service=True, lexikon=True, shm=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'infra-observability', 'infra-telemetry', 'infra-mongodb',
-                          'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service'])
+                          'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'lexikon', 'shm'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 9)
+            self.assertEqual(len(executor.allowlist()), 11)
         for group in targets['groups']:
             for item in group['images']:
                 self.assertEqual(set(item) - {'secrets'}, {'key', 'repo', 'project', 'service', 'manifest', 'health'})
                 name = Path(item['manifest']).name
                 self.assertTrue((COMPOSE / name).exists() or (TEMPLATES / (name + '.j2')).exists(), name)
+
+    def test_personal_exceptions_reject_other_sources_workflows_and_targets(self):
+        for field, value in (
+            ('name', 'another-personal-group'), ('github_repo', 'rwrotson/other'),
+            ('workflow', 'ci.yml'), ('repo', 'ghcr.io/rwrotson/shm-api'),
+            ('project', 'another-project'), ('service', 'mosquitto'), ('health', 'running'),
+            ('manifest', '/etc/uye-deploy/compose/shm-api.yml'),
+        ):
+            targets = self.groups(lexikon=True, shm=True)
+            group = targets['groups'][-2]
+            mapping = group if field in group else group['images'][0]
+            mapping[field] = value
+            with self.subTest(field=field), patch.object(executor, 'read_json', return_value=targets), \
+                 patch.object(executor, 'trusted'):
+                with self.assertRaises(executor.DeployError):
+                    executor.allowlist()
 
     def test_secrets_are_declared_per_image(self):
         targets = self.groups(postgres=True, observability=True)
