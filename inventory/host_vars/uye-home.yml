@@ -89,10 +89,9 @@ uye_deploy_github_org: uye-ltd
 uye_deploy_timer_enabled: true
 uye_deploy_postgres_enabled: true
 uye_deploy_postgres_pgbouncer_runtime_enabled: true
-# Stays false until playbooks/keycloak.yml has installed the group (it enables it for its own run).
-# While it is false, a rerun of any other uye_deploy playbook drops the group from targets.json,
-# so set it to true right after the first successful install.
-uye_deploy_keycloak_enabled: false
+# Installed with playbooks/keycloak.yml (needs the Postgres tenant). If this is false, any other
+# uye_deploy playbook drops the group from targets.json and Keycloak is no longer updated.
+uye_deploy_keycloak_enabled: true
 uye_deploy_observability_enabled: true
 uye_deploy_telemetry_enabled: true
 uye_deploy_mongodb_enabled: true
