@@ -20,6 +20,8 @@ def manifest_users():
     for key, group in VARS.items():
         if key.startswith('uye_deploy_group_'):
             for image in group['images']:
+                if 'service' not in image:  # verified and pulled only, no manifest
+                    continue
                 group_of[image['manifest'] + ('.j2' if image.get('template') else '')] = group['name']
     group_of.update(EXTRA_MANIFESTS)
     users = {}

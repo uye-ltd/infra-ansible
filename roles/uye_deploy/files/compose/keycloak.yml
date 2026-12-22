@@ -1,0 +1,50 @@
+services:
+  keycloak:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: infra-keycloak README. The image has the health check and the pool size.
+    environment:
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak_owner
+      KC_HOSTNAME: https://auth.uye.rocks
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_CLIENT_ID: uye-bootstrap
+    # KC_DB_PASSWORD and KC_BOOTSTRAP_ADMIN_CLIENT_SECRET, built by tasks/keycloak.yml.
+    env_file: /etc/uye-deploy/secrets/keycloak.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /opt/keycloak/data:size=64m,uid=1000,gid=0,mode=0700
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # Loopback only, for infra-edge. 9000 (health, metrics) stays on container networks.
+    ports: ["127.0.0.1:8016:8080"]
+    expose: ["9000"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "9000"
+      uye.telemetry.job: keycloak
+    networks: [auth, postgres, egress, telemetry]
+networks:
+  # Token, JWKS and Admin API for clients at http://keycloak:8080.
+  auth:
+    external: true
+    name: auth-net
+  postgres:
+    external: true
+    name: postgres-net
+  egress:
+    external: true
+    name: keycloak-egress
+  # Metrics on 9000. alloy-node finds this network only with match_first_network = false.
+  telemetry:
+    external: true
+    name: telemetry-net

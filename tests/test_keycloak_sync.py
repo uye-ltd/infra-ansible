@@ -1,0 +1,223 @@
+"""Keycloak hook: runs only when needed, retries after failure, keeps secrets out of argv and output."""
+import importlib.machinery
+import importlib.util
+import io
+import json
+import re
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'roles/uye_deploy/files/uye-keycloak-sync'
+loader = importlib.machinery.SourceFileLoader('uye_keycloak_sync', str(SCRIPT))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+REAL_TRUSTED = module.trusted_file
+
+DA, DB = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
+SECRETS = {'KC_BOOTSTRAP_ADMIN_CLIENT_SECRET': '1' * 64, 'UYE_CONFIG_CLIENT_SECRET': '2' * 64,
+           'GRAFANA_CLIENT_SECRET': '3' * 64}
+PERSON = ('first-admin', 'first-admin@example.com', 'temp "pass" $word')
+
+
+class HookTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state, self.marker, self.env = (self.root / n for n in ('state.json', 'applied', 'job.env'))
+        self.accept(DA)
+        self.write_env()
+        self.calls = []
+        self.job = subprocess.CompletedProcess([], 0, 'keycloak-config: bootstrap complete\n')
+        for item in (patch.object(module, 'STATE', self.state), patch.object(module, 'MARKER', self.marker),
+                     patch.object(module, 'JOB_ENV', self.env), patch.object(module, 'trusted_file'),
+                     patch.object(module.subprocess, 'run', side_effect=self.docker)):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def accept(self, digest):
+        self.state.write_text(json.dumps({'sha': 'c' * 40, 'digests': {'keycloak': DB, 'keycloak-config': digest}}))
+
+    def write_env(self, **changes):
+        values = {'KC_BOOTSTRAP_ADMIN_CLIENT_ID': 'uye-bootstrap', **SECRETS, **changes}
+        self.env.write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
+        self.env.chmod(0o600)
+
+    def docker(self, argv, **kwargs):
+        self.calls.append((argv, kwargs))
+        if argv[1] == 'rm':
+            return subprocess.CompletedProcess(argv, 1)
+        if isinstance(self.job, Exception):
+            raise self.job
+        return self.job
+
+    def jobs(self):
+        return [argv for argv, _ in self.calls if argv[1] == 'run']
+
+    def hook(self, *argv, stdin=''):
+        with redirect_stdout(io.StringIO()) as output, patch.object(module.sys, 'stdin', io.StringIO(stdin)):
+            module.main(list(argv))
+        return output.getvalue()
+
+    def test_first_run_bootstraps_the_accepted_digest_then_stays_unchanged(self):
+        self.assertEqual(self.hook(), 'bootstrap applied\n')
+        self.assertEqual(self.jobs()[0][-2:], ['ghcr.io/uye-ltd/keycloak-config@' + DA, 'bootstrap'])
+        self.calls.clear()
+        self.assertEqual(self.hook(), 'unchanged\n')
+        self.assertEqual(self.calls, [])
+
+    def test_new_digest_or_secret_runs_again(self):
+        self.hook()
+        self.accept(DB)
+        self.hook()
+        self.write_env(GRAFANA_CLIENT_SECRET='4' * 64)
+        self.hook()
+        self.hook()
+        self.assertEqual([job[-2].split('@')[1] for job in self.jobs()], [DA, DB, DB])
+
+    def test_failure_is_retried_until_success(self):
+        self.job = subprocess.CompletedProcess([], 1, 'keycloak-config: applying realms\nstack trace\n')
+        for _ in range(2):
+            with self.assertRaisesRegex(module.SyncError, r'^bootstrap exited 1, last message: applying realms$'):
+                self.hook()
+            self.assertFalse(self.marker.exists())
+        self.job = subprocess.CompletedProcess([], 0, '')
+        self.hook()
+        self.assertEqual(self.hook(), 'unchanged\n')
+        self.assertEqual(len(self.jobs()), 3)
+
+    def test_failed_change_followed_by_a_revert_runs_again(self):
+        self.hook()
+        self.accept(DB)
+        self.job = subprocess.CompletedProcess([], 1, '')
+        with self.assertRaises(module.SyncError):
+            self.hook()
+        self.accept(DA)
+        self.job = subprocess.CompletedProcess([], 0, '')
+        self.assertEqual(self.hook(), 'bootstrap applied\n')
+
+    def test_timeout_removes_the_container_and_is_retried(self):
+        self.job = subprocess.TimeoutExpired('docker', 1)
+        with self.assertRaisesRegex(module.SyncError, '^bootstrap timed out$'):
+            self.hook()
+        self.assertEqual([argv[1] for argv, _ in self.calls], ['rm', 'run', 'rm'])
+        self.assertEqual(self.calls[-1][0], ['docker', 'rm', '-f', 'uye-keycloak-config'])
+        self.assertFalse(self.marker.exists())
+
+    def test_time_limits_fit_the_contract_and_the_hook_runner(self):
+        runner = int(re.search(r'def sync_users.*?timeout=(\d+)',
+                               (SCRIPT.parent / 'uye-deploy').read_text(), re.S)[1])
+        self.assertGreaterEqual(module.JOB_TIMEOUT, 300)
+        self.assertLess(module.JOB_TIMEOUT + 2 * module.CLEANUP_TIMEOUT, runner)
+
+    def test_container_is_hardened_and_secrets_go_only_through_the_process_environment(self):
+        self.hook()
+        argv, kwargs = next(call for call in self.calls if call[0][1] == 'run')
+        joined = ' '.join(argv)
+        for option in ('--rm', '--pull never', '--network auth-net', '--read-only', '--cap-drop ALL',
+                       '--security-opt no-new-privileges', '--memory 512m', '--name uye-keycloak-config'):
+            self.assertIn(option, joined)
+        for name, value in SECRETS.items():
+            self.assertIn(f'--env {name} ', joined)
+            self.assertNotIn(value, joined)
+            self.assertEqual(kwargs['env'][name], value)
+        self.assertNotIn('-v', argv)
+        self.assertNotIn('--privileged', argv)
+        self.assertNotIn(SECRETS['UYE_CONFIG_CLIENT_SECRET'], self.marker.read_text())
+
+    def test_failure_text_never_repeats_foreign_output_or_secrets(self):
+        self.job = subprocess.CompletedProcess(
+            [], 1, 'keycloak-config: safe\nERROR body=x\nkeycloak-config: leak ' + '2' * 64 + '\n')
+        with self.assertRaisesRegex(module.SyncError, 'last message: safe$'):
+            self.hook()
+
+    def test_invalid_state_never_runs_a_container(self):
+        for text in ('{', '[]', '{}', '{"digests": {"keycloak-config": "latest"}}',
+                     '{"digests": {"keycloak-config": 1}}', '{"digests": {"keycloak": "' + DA + '"}}'):
+            with self.subTest(text):
+                self.state.write_text(text)
+                with self.assertRaises(module.SyncError):
+                    self.hook()
+        self.state.unlink()
+        with patch.object(module, 'trusted_file', side_effect=lambda path: Path(path).lstat()):
+            with self.assertRaisesRegex(module.SyncError, 'no accepted release'):
+                self.hook()
+        self.assertEqual(self.calls, [])
+
+    def test_state_and_secrets_must_be_trusted(self):
+        link = self.root / 'link'
+        link.symlink_to(self.state)
+        for path in (link, self.state):  # the test file is not owned by root
+            with self.subTest(path), self.assertRaisesRegex(module.SyncError, 'unsafe trusted path'):
+                REAL_TRUSTED(path)
+
+    def test_invalid_job_environment_never_runs_a_container(self):
+        good = self.env.read_text()
+        for text in ('', good.replace('1' * 64, '"' + '1' * 64 + '"'), good + 'DOCKER_HOST=tcp://x\n',
+                     good + 'GRAFANA_CLIENT_SECRET=' + '3' * 64 + '\n', good.replace('uye-bootstrap', '--x')):
+            with self.subTest(text):
+                self.env.write_text(text)
+                with self.assertRaises(module.SyncError) as caught:
+                    self.hook()
+                self.assertNotIn('1' * 64, str(caught.exception))
+        self.env.write_text(good)
+        self.env.chmod(0o640)
+        with self.assertRaisesRegex(module.SyncError, 'readable by others'):
+            self.hook()
+        self.assertEqual(self.calls, [])
+
+    def test_create_admin_passes_the_person_by_environment_and_keeps_the_marker(self):
+        self.hook()
+        before = self.marker.read_text()
+        self.calls.clear()
+        self.job = subprocess.CompletedProcess([], 0, 'keycloak-config: master: user created; x\nother\n')
+        self.assertEqual(self.hook('create-admin', stdin='\n'.join(PERSON) + '\n'), 'master: user created; x\n')
+        argv, kwargs = next(call for call in self.calls if call[0][1] == 'run')
+        self.assertEqual(argv[-1], 'create-admin')
+        for value in (*PERSON, *SECRETS.values()):
+            self.assertNotIn(value, argv)
+        self.assertEqual(kwargs['env']['UYE_ADMIN_TEMP_PASSWORD'], PERSON[2])
+        self.assertNotIn('GRAFANA_CLIENT_SECRET', kwargs['env'])
+        self.assertEqual(self.marker.read_text(), before)
+
+    def test_create_admin_rejects_bad_input_without_repeating_it(self):
+        name, email, password = PERSON
+        for text in ('', f'{name}\n{email}\n', f'{name}\n{email}\n{password}\nextra\n', f'Bad Name\n{email}\n{password}',
+                     f'{name}\nnot-an-email\n{password}', f'{name}\n{email}\nshort', f'{name}\n{email}\n{email}'):
+            with self.subTest(text), self.assertRaises(module.SyncError) as caught:
+                self.hook('create-admin', stdin=text)
+            for value in PERSON:
+                self.assertNotIn(value, str(caught.exception))
+        with self.assertRaisesRegex(module.SyncError, 'unknown command'):
+            self.hook('apply')
+        self.assertEqual(self.calls, [])
+
+
+class PlaybookTest(unittest.TestCase):
+    def test_administrator_inputs_are_prompted_and_never_logged(self):
+        play = yaml.safe_load((ROOT / 'playbooks/keycloak.yml').read_text())[1]
+        prompts = {item['name']: item for item in play['vars_prompt']}
+        self.assertTrue(prompts['keycloak_admin_password']['private'])
+        self.assertTrue(all(item['unsafe'] for item in prompts.values()))
+        users = [task for task in play['tasks'] if 'keycloak_admin_' in json.dumps(task['ansible.builtin.command']
+                 if 'ansible.builtin.command' in task else {})]
+        self.assertEqual(len(users), 1)
+        self.assertTrue(users[0]['no_log'])
+        self.assertTrue(users[0]['vars']['ansible_pipelining'])
+        self.assertNotIn('keycloak_admin_', json.dumps(users[0]['ansible.builtin.command']['argv']))
+
+    def test_group_is_disabled_by_default(self):
+        defaults = yaml.safe_load((ROOT / 'roles/uye_deploy/defaults/main.yml').read_text())
+        self.assertFalse(defaults['uye_deploy_keycloak_enabled'])
+
+
+if __name__ == '__main__':
+    unittest.main()

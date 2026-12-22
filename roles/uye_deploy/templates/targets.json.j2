@@ -3,8 +3,11 @@
 {% for group in uye_deploy_active_groups %}
 {%   set images = [] %}
 {%   for item in group.images %}
-{%     set image = {'key': item.key, 'repo': item.repo, 'project': item.project, 'service': item.service,
-                    'manifest': '/etc/uye-deploy/compose/' ~ item.manifest, 'health': item.health} %}
+{%     set image = {'key': item.key, 'repo': item.repo} %}
+{%     if item.service is defined %}
+{%       set _ = image.update({'project': item.project, 'service': item.service,
+                               'manifest': '/etc/uye-deploy/compose/' ~ item.manifest, 'health': item.health}) %}
+{%     endif %}
 {%     if item.secrets is defined %}{% set _ = image.update({'secrets': item.secrets}) %}{% endif %}
 {%     set _ = images.append(image) %}
 {%   endfor %}

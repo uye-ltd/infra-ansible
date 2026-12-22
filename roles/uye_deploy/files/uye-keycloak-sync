@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Run the accepted keycloak-config image against Keycloak.
+
+  uye-keycloak-sync                hook after infra-keycloak is accepted: `bootstrap`, only when the
+                                   image digest or a secret changed, or the last run did not succeed
+  uye-keycloak-sync create-admin   playbooks/keycloak.yml only: create the first administrator from
+                                   three stdin lines (username, email, temporary password)
+
+The digest comes from the executor's own state, so only a verified image runs. Values reach the
+container by name (`--env NAME`), never through argv. Only one run at a time: callers other than
+the executor must hold its lock. Output is limited to fixed text and the job's own
+`keycloak-config:` lines, which carry no secrets and no personal data.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+STATE = Path("/var/lib/uye-deploy/infra-keycloak.json")
+# Not *.json: those files are the executor's release state.
+MARKER = Path("/var/lib/uye-deploy/keycloak-sync.applied")
+JOB_ENV = Path("/etc/uye-deploy/secrets/keycloak-config.env")
+IMAGE = "ghcr.io/uye-ltd/keycloak-config"
+CONTAINER = "uye-keycloak-config"
+ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C"}
+# The job waits up to 180 s for Keycloak and then works for about 30 s. The executor kills this
+# helper after 600 s; both cleanups and the job stay below that.
+JOB_TIMEOUT = 420
+CLEANUP_TIMEOUT = 60
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+CLIENT_ID = re.compile(r"[a-z][a-z0-9-]{0,62}")
+ENV_LINE = re.compile(r"([A-Z][A-Z0-9_]*)=(.*)")
+JOB_LINE = re.compile(r"keycloak-config: ([\x20-\x7e]{1,160})")
+USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]+")
+ID_KEY = "KC_BOOTSTRAP_ADMIN_CLIENT_ID"
+SECRET_KEYS = ("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", "UYE_CONFIG_CLIENT_SECRET", "GRAFANA_CLIENT_SECRET")
+
+
+class SyncError(Exception):
+    pass
+
+
+def trusted_file(path):
+    path = Path(path)
+    for part in (path, *path.parents):
+        info = part.lstat()
+        if part.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SyncError(f"unsafe trusted path: {part}")
+    if not path.is_file():
+        raise SyncError(f"not a regular file: {path}")
+
+
+def read_env(path):
+    """KEY=VALUE lines only; duplicates and malformed lines are errors. Never shell-sourced."""
+    trusted_file(path)
+    if path.stat().st_mode & 0o077:
+        raise SyncError(f"secret file readable by others: {path.name}")
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = ENV_LINE.fullmatch(line)
+        if not match or match[1] in values:
+            raise SyncError(f"malformed or duplicate entry in {path.name}")
+        values[match[1]] = match[2]
+    return values
+
+
+def job_env():
+    values = read_env(JOB_ENV)
+    if set(values) != {ID_KEY, *SECRET_KEYS}:
+        raise SyncError(f"unexpected or missing keys in {JOB_ENV.name}")
+    if not CLIENT_ID.fullmatch(values[ID_KEY]) or not all(HEX64.fullmatch(values[key]) for key in SECRET_KEYS):
+        raise SyncError(f"invalid value in {JOB_ENV.name}")
+    return values
+
+
+def accepted_image():
+    """The digest the executor verified and accepted last."""
+    try:
+        trusted_file(STATE)
+        digest = json.loads(STATE.read_text(encoding="utf-8"))["digests"]["keycloak-config"]
+    except FileNotFoundError as exc:
+        raise SyncError("infra-keycloak has no accepted release") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SyncError("invalid executor state for infra-keycloak") from exc
+    if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+        raise SyncError("invalid digest in executor state")
+    return f"{IMAGE}@{digest}"
+
+
+def fingerprint(image, env):
+    return hashlib.sha256(json.dumps([image, env], sort_keys=True).encode()).hexdigest()
+
+
+def applied():
+    if not MARKER.exists():
+        return ""
+    trusted_file(MARKER)
+    return MARKER.read_text(encoding="utf-8").strip()
+
+
+def record(value):
+    fd, temporary = tempfile.mkstemp(prefix=".uye-", dir=MARKER.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(value + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, MARKER)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def remove_container():
+    """Killing the docker client does not stop its container, so remove it by name."""
+    try:
+        subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True, stdin=subprocess.DEVNULL,
+                       env=ENV, timeout=CLEANUP_TIMEOUT, check=False)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def job_lines(output, env):
+    """The job's own messages; a line that contains any passed secret is dropped."""
+    secrets = [value for key, value in env.items() if key.endswith(("_SECRET", "_PASSWORD"))]
+    lines = [match[1] for match in map(JOB_LINE.fullmatch, output.splitlines()) if match]
+    return [line for line in lines if not any(secret in line for secret in secrets)]
+
+
+def run_job(image, command, env):
+    argv = ["docker", "run", "--rm", "--name", CONTAINER, "--pull", "never", "--network", "auth-net",
+            "--read-only", "--tmpfs", "/tmp:size=64m,mode=1777", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--memory", "512m", "--pids-limit", "256",
+            "--log-opt", "max-size=10m"]
+    for name in sorted(env):
+        argv += ["--env", name]
+    remove_container()
+    try:
+        result = subprocess.run([*argv, image, command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace",
+                                env={**ENV, **env}, timeout=JOB_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise SyncError(f"{command} timed out") from exc
+    except OSError as exc:
+        raise SyncError("docker unavailable") from exc
+    finally:
+        remove_container()
+    lines = job_lines(result.stdout, env)
+    if result.returncode:
+        raise SyncError(f"{command} exited {result.returncode}, last message: {lines[-1] if lines else 'none'}")
+    return lines
+
+
+def bootstrap():
+    image, env = accepted_image(), job_env()
+    wanted = fingerprint(image, env)
+    if applied() == wanted:
+        print("unchanged")
+        return
+    # Forget the last success first: a failed change followed by a revert must run again.
+    MARKER.unlink(missing_ok=True)
+    run_job(image, "bootstrap", env)
+    record(wanted)
+    print("bootstrap applied")
+
+
+def admin_env(text):
+    lines = text.splitlines()
+    if len(lines) != 3:
+        raise SyncError("expected username, email and temporary password on stdin")
+    username, email, password = lines
+    if not USERNAME.fullmatch(username) or not EMAIL.fullmatch(email):
+        raise SyncError("invalid administrator username or email")
+    # The realms require 12 characters and refuse the username or the email as a password.
+    if not 12 <= len(password) <= 128 or not password.isprintable() or password in (username, email):
+        raise SyncError("invalid temporary password")
+    return {"UYE_ADMIN_USERNAME": username, "UYE_ADMIN_EMAIL": email, "UYE_ADMIN_TEMP_PASSWORD": password}
+
+
+def create_admin():
+    person = admin_env(sys.stdin.read(4096))
+    env = {"UYE_CONFIG_CLIENT_SECRET": job_env()["UYE_CONFIG_CLIENT_SECRET"], **person}
+    for line in run_job(accepted_image(), "create-admin", env):
+        print(line)
+
+
+def main(argv):
+    if argv not in ([], ["create-admin"]):
+        raise SyncError("unknown command")
+    if argv:
+        create_admin()
+    else:
+        bootstrap()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (SyncError, OSError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, SyncError) else type(exc).__name__
+        print(f"keycloak sync failed: {message}", file=sys.stderr)
+        sys.exit(1)

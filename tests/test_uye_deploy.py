@@ -172,7 +172,8 @@ class ReleasePolicyTest(unittest.TestCase):
         write.assert_not_called()
 
     def test_user_sync_failure_reports_error_without_rollback(self):
-        for name, helper in (('infra-mongodb', 'uye-mongodb-sync'), ('infra-rabbitmq', 'uye-rabbitmq-sync')):
+        for name, helper in (('infra-mongodb', 'uye-mongodb-sync'), ('infra-rabbitmq', 'uye-rabbitmq-sync'),
+                             ('infra-keycloak', 'uye-keycloak-sync')):
             calls = []
             self.mocks[6].side_effect = lambda item, digest, image_id, rollback=None: calls.append(digest)
             with self.subTest(group=name), \
@@ -198,6 +199,17 @@ class ReleasePolicyTest(unittest.TestCase):
             self.assertEqual(module.reconcile(group())['result'], 'ok')
         hook.assert_not_called()
         provision.assert_not_called()
+
+    def test_image_without_a_service_is_verified_and_recorded_but_never_deployed(self):
+        images = group()['images'] + [{'key': 'job', 'repo': 'ghcr.io/uye-ltd/job'}]
+        with patch.object(module, 'atomic_write') as write:
+            self.assertEqual(module.reconcile(group(images))['result'], 'ok')
+        self.assertEqual([call[0]['key'] for call in self.commands], ['nginx'])
+        self.assertEqual([call.args[0] for call in self.mocks[3].call_args_list],
+                         ['ghcr.io/uye-ltd/infra-edge', 'ghcr.io/uye-ltd/job'])
+        self.assertEqual(json.loads(write.call_args.args[1])['digests'], {'nginx': DB, 'job': DB})
+        with patch.object(module, 'read_json', return_value={'groups': [group(images)]}):
+            self.assertEqual(len(REAL_ALLOWLIST()), 1)
 
     def test_check_mode_runs_no_hooks(self):
         with patch.object(module, 'sync_users') as hook:

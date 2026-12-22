@@ -1,0 +1,148 @@
+---
+# Root-owned 0600 files under /etc/uye-deploy/secrets, values unquoted. Nothing here is rotated.
+#   grafana-oauth-client-secret  one hex64 value, the source for Grafana's executor `secrets`
+#                                mapping and for the realm configuration
+#   keycloak-config.env          input of uye-keycloak-sync: the two service account secrets are
+#                                generated once, the Grafana secret is copied from the file above
+#   keycloak.env                 the server's two secrets: the tenant owner password and the
+#                                temporary account's secret
+# Keycloak migrates its own schema, so it runs as the tenant owner, directly on postgres:5432.
+- name: Require Keycloak dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_postgres_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+    fail_msg: Keycloak requires the Postgres and telemetry release groups.
+
+- name: Check Postgres tenant secret file for Keycloak
+  ansible.builtin.stat:
+    path: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_keycloak_tenant_stat
+
+- name: Read Postgres tenant secret file for Keycloak
+  ansible.builtin.slurp:
+    src: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_keycloak_tenant_raw
+  when: uye_deploy_keycloak_tenant_stat.stat.exists or not ansible_check_mode
+  no_log: true
+
+- name: Extract the Keycloak tenant owner password without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_keycloak_db_password: >-
+      {{ (uye_deploy_keycloak_tenant_raw.content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_KEYCLOAK_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+# In check mode the tenant may be missing because its passwords were not seeded for real.
+- name: Require the Keycloak Postgres tenant
+  ansible.builtin.assert:
+    that: uye_deploy_keycloak_db_password | length == 64
+    fail_msg: >-
+      TENANT_KEYCLOAK_OWNER_PASSWORD is missing: merge infra-postgres postgres/tenants/keycloak.conf,
+      keep that checkout next to infra-ansible and run playbooks/postgres.yml first
+    success_msg: keycloak tenant password present
+  when: not ansible_check_mode
+
+- name: Seed the Grafana OAuth client secret once
+  ansible.builtin.include_tasks: seed-file.yml
+  vars:
+    uye_deploy_secret_file: "{{ uye_deploy_keycloak_grafana_secret_path }}"
+
+- name: Seed the Keycloak service account secrets once
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: "{{ uye_deploy_keycloak_config_env_path }}"
+    uye_deploy_secret_env_fixed: {KC_BOOTSTRAP_ADMIN_CLIENT_ID: uye-bootstrap}
+    uye_deploy_secret_env_keys: [KC_BOOTSTRAP_ADMIN_CLIENT_SECRET, UYE_CONFIG_CLIENT_SECRET]
+
+# On a first --check these files were only simulated, so there is nothing to read or copy.
+- name: Check seeded Keycloak secrets
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ uye_deploy_keycloak_grafana_secret_path }}"
+    - "{{ uye_deploy_keycloak_config_env_path }}"
+  register: uye_deploy_keycloak_seeded
+
+- name: Read seeded Keycloak secrets
+  ansible.builtin.slurp:
+    src: "{{ item.item }}"
+  loop: "{{ uye_deploy_keycloak_seeded.results }}"
+  loop_control:
+    label: "{{ item.item | basename }}"
+  when: item.stat.exists or not ansible_check_mode
+  register: uye_deploy_keycloak_seeded_raw
+  no_log: true
+
+- name: Extract seeded Keycloak secrets without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_keycloak_grafana_secret: >-
+      {{ (uye_deploy_keycloak_seeded_raw.results[0].content | default('') | b64decode
+          | regex_findall('^([0-9a-f]{64})\n?$')) | first | default('') }}
+    uye_deploy_keycloak_bootstrap_secret: >-
+      {{ (uye_deploy_keycloak_seeded_raw.results[1].content | default('') | b64decode
+          | regex_findall('(?m)^KC_BOOTSTRAP_ADMIN_CLIENT_SECRET=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Require valid seeded Keycloak secrets
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_keycloak_grafana_secret | length == 64
+      - uye_deploy_keycloak_bootstrap_secret | length == 64
+    fail_msg: A Keycloak secret file is damaged; every value must be 64 lowercase hex characters.
+    success_msg: keycloak secrets valid
+  when: not ansible_check_mode
+
+- name: Copy the Grafana OAuth client secret into the realm configuration input
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_keycloak_config_env_path }}"
+    regexp: '^GRAFANA_CLIENT_SECRET='
+    line: "GRAFANA_CLIENT_SECRET={{ uye_deploy_keycloak_grafana_secret }}"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  when: uye_deploy_keycloak_grafana_secret | length == 64
+  no_log: true
+
+- name: Record the Keycloak environment checksum before changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_keycloak_env_path }}"
+  register: uye_deploy_keycloak_env_before
+
+- name: Write the Keycloak server secrets
+  ansible.builtin.copy:
+    content: |
+      KC_DB_PASSWORD={{ uye_deploy_keycloak_db_password }}
+      KC_BOOTSTRAP_ADMIN_CLIENT_SECRET={{ uye_deploy_keycloak_bootstrap_secret }}
+    dest: "{{ uye_deploy_keycloak_env_path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - uye_deploy_keycloak_db_password | length == 64
+    - uye_deploy_keycloak_bootstrap_secret | length == 64
+  no_log: true
+
+- name: Record the Keycloak environment checksum after changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_keycloak_env_path }}"
+  register: uye_deploy_keycloak_env_after
+
+- name: Check for the executor's rendered Keycloak manifest
+  ansible.builtin.stat:
+    path: /var/lib/uye-deploy/rendered/infra-keycloak-keycloak.yml
+  register: uye_deploy_keycloak_rendered
+
+# The executor only recreates a service when its image changes.
+- name: Recreate the deployed Keycloak with the changed environment
+  ansible.builtin.command:
+    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+           docker, compose, --project-name, infra-keycloak, --project-directory, /etc/uye-deploy/compose,
+           -f, /var/lib/uye-deploy/rendered/infra-keycloak-keycloak.yml,
+           up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', keycloak]
+  when:
+    - not ansible_check_mode
+    - uye_deploy_keycloak_rendered.stat.exists
+    - uye_deploy_keycloak_env_before.stat.checksum | default('') != uye_deploy_keycloak_env_after.stat.checksum | default('')
+  changed_when: true

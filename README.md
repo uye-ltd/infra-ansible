@@ -15,7 +15,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, Lexikon and SHM applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -239,6 +239,9 @@ ansible-playbook -i inventory/hosts.yml playbooks/telemetry.yml
 ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml
 ansible-playbook -i inventory/hosts.yml playbooks/rabbitmq.yml
 
+# Keycloak (see "Keycloak" below for the order; asks for the first administrator)
+ansible-playbook -i inventory/hosts.yml playbooks/keycloak.yml
+
 # uyepress (first application service; see "uyepress" below for inputs and order)
 ansible-playbook -i inventory/hosts.yml playbooks/uyepress.yml \
   -e uyepress_admin_password_hash='$argon2id$...' -e @../uyepress-app-env.yml
@@ -262,6 +265,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | Group | Flag | Services | Hook after acceptance |
 |---|---|---|---|
 | infra-postgres | `uye_deploy_postgres_enabled` | postgres, postgres-backup | tenant provision (blocking: failure rolls back) |
+| infra-keycloak | `uye_deploy_keycloak_enabled` | keycloak (keycloak-config is verified and pulled only) | `uye-keycloak-sync` |
 | infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana | none |
 | infra-telemetry | `uye_deploy_telemetry_enabled` | docker-proxy, alloy-gateway, docker-stats, alloy-node | none |
 | infra-mongodb | `uye_deploy_mongodb_enabled` | mongo-backup (mongod: see below) | `uye-mongodb-sync` |
@@ -273,7 +277,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | lexikon | `uye_deploy_lexikon_enabled` | Lexikon backend and web (`deploy.yml` workflow) | none |
 | shm | `uye_deploy_shm_enabled` | SHM API and web (`deploy.yml` workflow) | none |
 
-User sync hooks run after the release is accepted. A failure marks the group
+Sync hooks run after the release is accepted. A failure marks the group
 `error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
 executor exit non-zero, but never rolls the image back. The role creates volumes and networks
 with the names Compose used before (`infra-observability_prometheus-data`, `mongo-net`, ...),
@@ -287,7 +291,8 @@ verifies. Telemetry manifests are rendered from templates with the host's
 `docker` and `systemd-journal` GIDs.
 
 **First install order:** `uye-deploy.yml`, then `postgres.yml`, `observability.yml`,
-`telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
+`telemetry.yml` (needs observability's ingest network), `keycloak.yml` (needs its tenant and
+`telemetry-net`; see below), `mongodb.yml`, `rabbitmq.yml`,
 `uyepress.yml` (needs the uyepress Postgres tenant). Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
@@ -301,6 +306,9 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `postgres-tenants.env`, `postgres-superuser` | Postgres superuser and tenant passwords |
 | `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
+| `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
+| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET` |
+| `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and of Grafana's own setting |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
 | `mongodb-users.env` | `MONGO_USER_<NAME>` per `infra-mongodb/mongodb/users/<name>.json` |
 | `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
@@ -326,6 +334,41 @@ To upgrade mongod to the accepted digest:
 ```bash
 ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade=true
 ```
+
+### Keycloak
+
+Compose project `infra-keycloak`, single sign-on at `https://auth.uye.rocks`. The runtime contract
+is in the [infra-keycloak README](https://github.com/uye-ltd/infra-keycloak#runtime-contract).
+Networks: `auth-net` (internal; clients call `http://keycloak:8080`), `keycloak-egress` (outbound
+calls and `127.0.0.1:8016` for infra-edge), `postgres-net` and `telemetry-net` (metrics on 9000).
+It connects directly to `postgres:5432` as `keycloak_owner`, because it migrates its own schema.
+
+After each accepted release the executor runs `/usr/local/libexec/uye-keycloak-sync`. It runs
+`keycloak-config bootstrap` by the accepted digest when the digest or a secret changed, or when the
+last run did not succeed. The last success is recorded in
+`/var/lib/uye-deploy/keycloak-sync.applied` as a hash. A failure shows up in `status.json` as
+`user sync failed: keycloak sync failed: ...`, does not roll Keycloak back, and is retried on the
+next cycle. The job's full output is in Loki while the container log is collected.
+
+Order for the first install:
+
+1. infra-keycloak is released and both GHCR packages are public; the playbook checks this first.
+2. Merge `infra-postgres/postgres/tenants/keycloak.conf`, update that checkout, run `postgres.yml`.
+3. `edge-prepare.yml` (certificate) and `wireguard.yml` (DNS).
+4. `keycloak.yml` in a terminal. After the release it asks for the first administrator's username,
+   email and temporary password; empty answers skip this. Do not pass them with `-e`. An existing
+   user is left unchanged. Without a terminal the questions are skipped, so the step can be
+   repeated later.
+5. Set `uye_deploy_keycloak_enabled: true` in `host_vars`. It is `false` until then, because
+   enabling the group without its tenant stops every playbook that uses the role, and listing it
+   without published images makes every executor cycle fail. Until it is `true`, running another
+   `uye_deploy` playbook drops the group from `targets.json`; Keycloak keeps running, but is no
+   longer updated.
+6. Merge the infra-edge site last.
+
+`-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
+restoring the database. Do not change `UYE_CONFIG_CLIENT_SECRET` by itself; follow "Recovery" in
+the infra-keycloak README.
 
 ### uyepress
 
