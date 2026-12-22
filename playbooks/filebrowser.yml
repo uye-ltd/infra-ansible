@@ -1,6 +1,5 @@
 ---
-# Install or update filebrowser: network, database and the signed release. The first run moves the
-# database of the old systemd service; the service is down from then until the container is healthy.
+# Install or update filebrowser: network, database and the signed release.
 # On a server without a database it creates one with the user `admin` and FILEBROWSER_ADMIN_PASSWORD.
 # Safe to rerun.
 #

@@ -403,14 +403,10 @@ database, `/var/lib/filebrowser/database/filebrowser.db`. Users and passwords li
 First run of `filebrowser.yml` (`--check --diff` first):
 
 1. The signed image must be published and the GHCR package public; the playbook checks this.
-2. It stops the old `filebrowser.service` and copies its database. The old unit, binary and
-   database stay in place.
+2. Set `FILEBROWSER_ADMIN_PASSWORD` (at least 12 characters): a server without a database gets a new one
+   with the user `admin`.
 3. Set `uye_deploy_filebrowser_enabled: true` in `host_vars`. Until then any other `uye_deploy`
    playbook stops instead of dropping the group from `targets.json`.
-
-There is no automatic rollback of the first run. To return to the systemd service, set the flag to
-`false`, run `uye-deploy.yml` with `-e uye_deploy_remove_groups=filebrowser`, then on the server run `docker compose -p filebrowser down` and
-`systemctl enable --now filebrowser.service`. Changes made to users and shares after the move are lost.
 
 The executor rolls back images, not data: copy the database before changing the filebrowser version.
 
