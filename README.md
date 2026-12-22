@@ -280,6 +280,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
 | lexikon | `uye_deploy_lexikon_enabled` | Lexikon backend and web (`deploy.yml` workflow) | none |
 | shm | `uye_deploy_shm_enabled` | SHM API and web (`deploy.yml` workflow) | none |
+| navidrome-hub | `uye_deploy_navidrome_enabled` | static (icons, login background), navidrome | none |
 
 Sync hooks run after the release is accepted. A failure marks the group
 `error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
@@ -320,6 +321,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
 | `rabbitmq-users.env` | `RABBITMQ_USER_<NAME>` per `infra-rabbitmq/rabbitmq/users/<name>.user` |
 | `edge.env` | rendered from inventory |
+| `navidrome.env` | `ND_PASSWORDENCRYPTIONKEY`, copied once from the former checkout and never generated: another key makes the stored passwords unreadable (keep a copy outside the server) |
 | `proxy-service.env` | proxy-service settings: DSNs from the tenant passwords and `APP_ENCRYPTION_KEY` (generated once; keep a copy outside the server) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 
