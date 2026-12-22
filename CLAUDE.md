@@ -36,8 +36,9 @@ ansible-lint playbooks/<name>.yml
 | `keygen.yml` | _(localhost only)_ | Run once before `wireguard.yml` — generates keypairs, writes `secrets/wireguard.yml` and `secrets/clients/*.conf` |
 | `wireguard.yml` | ufw, wireguard | Requires `secrets/wireguard.yml` (produced by `keygen.yml`) |
 | `filebrowser.yml` | filebrowser | |
-| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service}_enabled`) |
+| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,keycloak,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service}_enabled`) |
 | `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
+| `keycloak.yml` | uye_deploy | Checks the published images, networks, secrets, tenant provision, signed infra-keycloak release; executor hook `uye-keycloak-sync` applies the realms; then prompts for the first administrator (never pass it with `-e`). Run after `postgres.yml` with the keycloak tenant merged |
 | `observability.yml` | uye_deploy | Declared volumes/networks (`uye_deploy_volumes`/`_networks`), Grafana secrets, signed infra-observability release |
 | `telemetry.yml` | uye_deploy | Volumes/network, GID-rendered manifests, signed infra-telemetry release (after observability) |
 | `mongodb.yml` | uye_deploy | Secrets, user snapshots, mongo-backup release, mongod start (`-e mongodb_upgrade=true` to upgrade), keyfile, `rs.initiate`, user sync |
@@ -61,7 +62,7 @@ roles/
   wireguard/        # WireGuard server: install, sysctl, wg0.conf, UFW rules (51820/udp + 53 from VPN subnet), explicit iptables FORWARD/MASQUERADE, wg-quick service, dnsmasq
   filebrowser/      # FileBrowser binary, systemd unit, JSON config
   storage/          # Mount block devices via ansible.posix.mount, persist in /etc/fstab
-  uye_deploy/       # Signed release executor: /usr/local/libexec/uye-deploy, targets.json allowlist (vars/main.yml catalog), fixed Compose manifests (files/compose, templates/compose), systemd timer, Postgres provision, MongoDB/RabbitMQ user sync helpers, per-service tasks
+  uye_deploy/       # Signed release executor: /usr/local/libexec/uye-deploy, targets.json allowlist (vars/main.yml catalog), fixed Compose manifests (files/compose, templates/compose), systemd timer, Postgres provision, MongoDB/RabbitMQ user sync and Keycloak realm sync helpers, per-service tasks
 inventory/
   hosts.yml         # Static YAML inventory
   group_vars/       # Variables scoped to host groups
@@ -83,7 +84,7 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 **Secrets:** Two patterns are used depending on the role:
 
 - **WireGuard** — keys live in `secrets/wireguard.yml`, generated once by `playbooks/keygen.yml` and loaded into the role via `ansible.builtin.include_vars`. Never commit this file. Back it up externally.
-- **Executor services** — Postgres, Grafana, MongoDB, RabbitMQ and uyepress session secrets are generated on the server by `uye_deploy` (`openssl rand -hex 32`, once, never overwritten) into root-owned files under `/etc/uye-deploy/secrets/`. They never leave the server and are never shell-sourced. Images receive them only through the executor's process env (`secrets` in `targets.json` → Compose `secrets: environment:`), `env_file`, or stdin of `docker exec -i` (user sync helpers). uyepress operator inputs (admin argon2id hash, app tokens) come from extra vars and are written into `uyepress.env` only when given.
+- **Executor services** — Postgres, Keycloak, Grafana, MongoDB, RabbitMQ and uyepress session secrets are generated on the server by `uye_deploy` (`openssl rand -hex 32`, once, never overwritten) into root-owned files under `/etc/uye-deploy/secrets/`. They never leave the server and are never shell-sourced. Images receive them only through the executor's process env (`secrets` in `targets.json` → Compose `secrets: environment:`), `env_file`, stdin of `docker exec -i` (user sync helpers), or `docker run --env NAME` with the value only in the client's process environment (`uye-keycloak-sync`). uyepress operator inputs (admin argon2id hash, app tokens) come from extra vars and are written into `uyepress.env` only when given.
 - **Everything else** — secrets are pulled at runtime from the local `.env` file (via `lookup('env', ...)` with a `regex_findall` fallback that reads `.env` directly) or from an external secrets manager. The `.env` file sits in the repo root and is gitignored. Current secrets used this way:
   - `FILEBROWSER_ADMIN_PASSWORD` — FileBrowser admin password
   - `ANDROID_SSH_PUBLIC_KEY` — ed25519 public key for Android SSH access (Termius); added to `ssh_public_keys` list for the user in `group_vars/all.yml`

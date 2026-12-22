@@ -324,6 +324,7 @@ def sync_users(helper):
 
 # Hooks that run after a release is accepted. A failure is reported, never rolled back.
 SYNC_HOOKS = {
+    "infra-keycloak": "uye-keycloak-sync",
     "infra-mongodb": "uye-mongodb-sync",
     "infra-rabbitmq": "uye-rabbitmq-sync",
 }

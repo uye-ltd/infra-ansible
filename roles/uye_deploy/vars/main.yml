@@ -3,6 +3,7 @@
 # reconciles groups in this order (observability creates nothing telemetry needs at runtime, but
 # its ingest endpoints should be up first). `manifest` is a file name under
 # /etc/uye-deploy/compose; `template: true` means roles/uye_deploy/templates/compose/<m>.j2.
+# An image without `service` has no manifest: it is verified, pulled and recorded, never started.
 # `secrets` maps a Compose `secrets: <x>: environment: <ENV>` name to a root-owned hex64 file.
 uye_deploy_group_postgres:
   name: infra-postgres
@@ -31,6 +32,18 @@ uye_deploy_group_postgres:
       manifest: pgbouncer.yml
       template: true
       health: healthy
+
+# Single sign-on. It follows infra-postgres (tenant) and precedes its clients, Grafana first.
+# keycloak-config is a one-shot job without a service: the executor verifies and pulls it with the
+# release, and uye-keycloak-sync runs the accepted digest.
+uye_deploy_group_keycloak:
+  name: infra-keycloak
+  github_repo: uye-ltd/infra-keycloak
+  workflow: ci.yml
+  images:
+    - {key: keycloak, repo: ghcr.io/uye-ltd/keycloak, project: infra-keycloak, service: keycloak,
+       manifest: keycloak.yml, health: healthy}
+    - {key: keycloak-config, repo: ghcr.io/uye-ltd/keycloak-config}
 
 uye_deploy_group_observability:
   name: infra-observability
@@ -150,6 +163,10 @@ uye_deploy_volumes:
 
 uye_deploy_networks:
   - {name: postgres-net, owner: infra-postgres, internal: false}
+  # Keycloak: clients (the config job, Grafana, later uye-gate and backends) reach it on auth-net,
+  # which has no egress; keycloak-egress carries the published loopback port and outbound calls.
+  - {name: auth-net, owner: infra-keycloak, internal: true}
+  - {name: keycloak-egress, owner: infra-keycloak, internal: false}
   - {name: observability-net, owner: infra-observability, subnet: 172.22.0.0/26, internal: false}
   - {name: observability-ingest, owner: infra-observability, subnet: 172.22.0.64/26, internal: true}
   - {name: telemetry-net, owner: infra-telemetry, subnet: 172.22.1.0/24, internal: true}
@@ -174,6 +191,7 @@ uye_deploy_networks:
 # uye_deploy_resource_owners. Edge and portainer are always enabled.
 uye_deploy_resource_owner_enabled:
   infra-postgres: "{{ uye_deploy_postgres_enabled | bool }}"
+  infra-keycloak: "{{ uye_deploy_keycloak_enabled | bool }}"
   infra-observability: "{{ uye_deploy_observability_enabled | bool }}"
   infra-telemetry: "{{ uye_deploy_telemetry_enabled | bool }}"
   infra-mongodb: "{{ uye_deploy_mongodb_enabled | bool }}"
@@ -207,12 +225,18 @@ uye_deploy_uyepress_reserved_keys:
   - UYEPRESS_AUTH__SESSION_SECRET
   - UYEPRESS_AUTH__ADMIN_PASSWORD_HASH
 
+# Keycloak secret files (tasks/keycloak.yml). files/uye-keycloak-sync reads keycloak-config.env.
+uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env
+uye_deploy_keycloak_config_env_path: /etc/uye-deploy/secrets/keycloak-config.env
+uye_deploy_keycloak_grafana_secret_path: /etc/uye-deploy/secrets/grafana-oauth-client-secret
+
 # proxy-service environment (tasks/proxy-service.yml). Managed values are rewritten every run;
 # APP_ENCRYPTION_KEY is seeded once beside them.
 uye_deploy_proxy_service_env_path: /etc/uye-deploy/secrets/proxy-service.env
 uye_deploy_proxy_service_managed_env:
   APP_ENVIRONMENT: production
-  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://proxy_service_app:{{ uye_deploy_proxy_service_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/proxy_service"
+  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://proxy_service_app:{{ uye_deploy_proxy_service_app_password }}\
+    @{{ uye_deploy_postgres_runtime_endpoint }}/proxy_service"
   APP_POSTGRES_ORM__MIGRATION_DSN: "postgresql+psycopg://proxy_service_owner:{{ uye_deploy_proxy_service_owner_password }}@postgres:5432/proxy_service"
   # Stays below the tenant's CONNECTION_LIMIT together with the default pool of 5.
   APP_POSTGRES_ORM__MAX_OVERFLOW: "5"

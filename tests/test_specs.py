@@ -28,6 +28,7 @@ EXPECTED = {
     'postgres.yml': ('postgres', 'infra-postgres'),
     'postgres-backup.yml': ('postgres-backup', 'infra-postgres'),
     'pgbouncer.yml': ('pgbouncer', 'infra-postgres'),
+    'keycloak.yml': ('keycloak', 'infra-keycloak'),
     'prometheus.yml': ('prometheus', 'infra-observability'),
     'loki.yml': ('loki', 'infra-observability'),
     'tempo.yml': ('tempo', 'infra-observability'),
@@ -228,6 +229,42 @@ class TrustedSpecsTest(unittest.TestCase):
         # The encryption key is seeded once; a managed value would overwrite it.
         self.assertNotIn('APP_ENCRYPTION_KEY', catalog['uye_deploy_proxy_service_managed_env'])
 
+    def test_keycloak_follows_its_runtime_contract(self):
+        internal = {r['name']: r.get('internal') for r in yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+                    ['uye_deploy_networks']}
+        config = compose_config('infra-keycloak', COMPOSE / 'keycloak.yml')
+        service = config['services']['keycloak']
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                         [('127.0.0.1', '8016', 8080)])
+        self.assertTrue(service['read_only'])
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+        self.assertEqual(int(service['mem_limit']), 2 * 1024 ** 3)
+        self.assertEqual(service['tmpfs'], ['/tmp:size=128m,mode=1777',
+                                            '/opt/keycloak/data:size=64m,uid=1000,gid=0,mode=0700'])
+        self.assertNotIn('healthcheck', service)  # the image has it
+        environment = service['environment']
+        self.assertEqual(environment['KC_DB_URL'], 'jdbc:postgresql://postgres:5432/keycloak')
+        self.assertEqual(environment['KC_DB_USERNAME'], 'keycloak_owner')
+        self.assertFalse([name for name in environment if name.endswith(('PASSWORD', 'SECRET'))])
+        networks = {config['networks'][n]['name'] for n in service['networks']}
+        self.assertEqual(networks, {'auth-net', 'postgres-net', 'keycloak-egress', 'telemetry-net'})
+        self.assertTrue(internal['auth-net'])
+        self.assertFalse(internal['keycloak-egress'])
+        self.assertEqual(service['labels']['uye.telemetry.port'], '9000')
+        self.assertIn('9000', service['expose'])
+
+    def test_only_images_with_a_service_get_a_manifest(self):
+        tasks = {task['name']: task for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())}
+        env = jinja2.Environment()
+        env.filters['flatten'] = lambda value: [item for part in value for item in part]
+        group = yaml.safe_load((ROLE / 'vars/main.yml').read_text())['uye_deploy_group_keycloak']
+        for name in ('Install trusted static Compose manifests', 'Validate installed Compose manifests'):
+            with self.subTest(name):
+                loop = tasks[name]['loop'].strip()[2:-2]
+                items = env.compile_expression(loop)(uye_deploy_active_groups=[group])
+                self.assertEqual([item['key'] for item in items], ['keycloak'])
+
     def test_personal_ports_are_loopback_and_shm_preserves_its_project_network(self):
         for manifest, service_name, project, published, target in (
             ('lexikon-backend.yml', 'backend', 'lexikon', '8014', 8000),
@@ -255,7 +292,7 @@ class TrustedSpecsTest(unittest.TestCase):
 class TargetsTemplateTest(unittest.TestCase):
     def groups(self, **flags):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
-        order = ['postgres', 'observability', 'telemetry', 'mongodb', 'rabbitmq']
+        order = ['postgres', 'keycloak', 'observability', 'telemetry', 'mongodb', 'rabbitmq']
         active = [catalog[f'uye_deploy_group_{name}'] for name in order if flags.get(name)]
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
@@ -266,15 +303,18 @@ class TargetsTemplateTest(unittest.TestCase):
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
-        targets = self.groups(postgres=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
+        targets = self.groups(postgres=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
                               uyepress=True, proxy_service=True, lexikon=True, shm=True)
         self.assertEqual([group['name'] for group in targets['groups']],
-                         ['infra-postgres', 'infra-observability', 'infra-telemetry', 'infra-mongodb',
-                          'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'lexikon', 'shm'])
+                         ['infra-postgres', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
+                          'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'lexikon', 'shm'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 11)
+            self.assertEqual(len(executor.allowlist()), 12)
         for group in targets['groups']:
             for item in group['images']:
+                if item['key'] == 'keycloak-config':
+                    self.assertEqual(item, {'key': 'keycloak-config', 'repo': 'ghcr.io/uye-ltd/keycloak-config'})
+                    continue
                 self.assertEqual(set(item) - {'secrets'}, {'key', 'repo', 'project', 'service', 'manifest', 'health'})
                 name = Path(item['manifest']).name
                 self.assertTrue((COMPOSE / name).exists() or (TEMPLATES / (name + '.j2')).exists(), name)

@@ -51,6 +51,7 @@
   loop:
     - uye-deploy
     - uye-postgres-provision
+    - uye-keycloak-sync
     - uye-mongodb-sync
     - uye-rabbitmq-sync
 
@@ -58,6 +59,7 @@
   ansible.builtin.set_fact:
     uye_deploy_active_groups: >-
       {{ ((uye_deploy_postgres_enabled | bool) | ternary([uye_deploy_group_postgres], []))
+         + ((uye_deploy_keycloak_enabled | bool) | ternary([uye_deploy_group_keycloak], []))
          + ((uye_deploy_observability_enabled | bool) | ternary([uye_deploy_group_observability], []))
          + ((uye_deploy_telemetry_enabled | bool) | ternary([uye_deploy_group_telemetry], []))
          + ((uye_deploy_mongodb_enabled | bool) | ternary([uye_deploy_group_mongodb], []))
@@ -80,7 +82,9 @@
     owner: root
     group: root
     mode: '0644'
-  loop: "{{ uye_deploy_active_groups | map(attribute='images') | flatten | rejectattr('template', 'defined') | list }}"
+  loop: >-
+    {{ uye_deploy_active_groups | map(attribute='images') | flatten
+       | selectattr('service', 'defined') | rejectattr('template', 'defined') | list }}
   loop_control:
     label: "{{ item.manifest }}"
 
@@ -103,6 +107,10 @@
 - name: Install Postgres provision inputs when enabled
   ansible.builtin.include_tasks: postgres.yml
   when: uye_deploy_postgres_enabled | bool
+
+- name: Install Keycloak secrets when enabled
+  ansible.builtin.include_tasks: keycloak.yml
+  when: uye_deploy_keycloak_enabled | bool
 
 - name: Install observability inputs when enabled
   ansible.builtin.include_tasks: observability.yml
@@ -140,7 +148,7 @@
   ansible.builtin.command:
     argv: [docker, compose, --project-name, "{{ item.project }}", -f, "/etc/uye-deploy/compose/{{ item.manifest }}",
            config, --no-env-resolution, --quiet]
-  loop: "{{ uye_deploy_active_groups | map(attribute='images') | flatten }}"
+  loop: "{{ uye_deploy_active_groups | map(attribute='images') | flatten | selectattr('service', 'defined') | list }}"
   loop_control:
     label: "{{ item.manifest }}"
   changed_when: false

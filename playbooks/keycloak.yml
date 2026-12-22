@@ -1,0 +1,122 @@
+---
+# Install or update Keycloak: networks, secrets, tenant, the signed release, the realm
+# configuration (executor hook uye-keycloak-sync) and, once, the first administrator.
+# Requires the keycloak Postgres tenant: merge infra-postgres postgres/tenants/keycloak.conf and
+# run postgres.yml first. Safe to rerun; every step keeps what already exists.
+#
+#   -e keycloak_force_bootstrap=true   apply the realms again although nothing changed, for
+#                                      example after restoring the keycloak database
+#
+# Afterwards set uye_deploy_keycloak_enabled: true in host_vars.
+- name: Install trusted Keycloak release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_postgres_enabled: true
+    uye_deploy_keycloak_enabled: true
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without published images makes
+    # every executor cycle report an error.
+    - name: Look for the published signed images
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               https://github.com/uye-ltd/infra-keycloak/.github/workflows/ci.yml@refs/heads/main,
+               "ghcr.io/uye-ltd/{{ item }}:latest"]
+      environment:
+        HOME: /var/lib/uye-deploy
+      loop: [keycloak, keycloak-config]
+      register: keycloak_images
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed images
+      ansible.builtin.assert:
+        that: keycloak_images.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+        fail_msg: >-
+          ghcr.io/uye-ltd/keycloak and keycloak-config must be published by infra-keycloak main,
+          signed and public. Merge it, wait for CI and make both packages public first.
+        success_msg: both images are published and signed
+  roles:
+    - uye_deploy
+  tasks:
+    # Runs before the release, so the hook applies the realms in this run.
+    - name: Forget the last applied realm configuration when asked
+      ansible.builtin.file:
+        path: /var/lib/uye-deploy/keycloak-sync.applied
+        state: absent
+      when: keycloak_force_bootstrap | default(false) | bool
+
+    # A first --check does not write targets.json, so the executor does not know the group yet.
+    - name: Read the installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: keycloak_targets
+
+    - name: Provision the Keycloak tenant through the signed Postgres release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-postgres
+
+    # A failed hook fails this step too: "user sync failed: keycloak sync failed: ...".
+    - name: Apply the signed Keycloak release and its realm configuration
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-keycloak
+      when: >-
+        not ansible_check_mode or
+        'infra-keycloak' in (keycloak_targets.content | b64decode | from_json).groups | map(attribute='name')
+
+# The prompts are the only way in: the values are never in git, on a command line, in a log or in
+# a file of ours. Do not pass them with -e. Without a terminal the prompts are skipped.
+- name: Create the first administrator
+  hosts: servers
+  become: true
+  gather_facts: false
+  vars_prompt:
+    - name: keycloak_admin_username
+      prompt: "First administrator: username (lowercase; empty to skip)"
+      private: false
+      default: ""
+      unsafe: true
+    - name: keycloak_admin_email
+      prompt: "First administrator: email (empty to skip)"
+      private: false
+      default: ""
+      unsafe: true
+    - name: keycloak_admin_password
+      prompt: "First administrator: temporary password, 12 characters or more (empty to skip)"
+      private: true
+      confirm: true
+      default: ""
+      unsafe: true
+  tasks:
+    # Module arguments go over SSH stdin instead of a temporary file. The helper reads the values
+    # from stdin and holds the executor lock, because only one configuration job may run.
+    - name: Create the administrator in master and uye-internal
+      ansible.builtin.command:
+        argv: [flock, -w, '600', /var/lib/uye-deploy/lock,
+               /usr/local/libexec/uye-keycloak-sync, create-admin]
+        stdin: "{{ keycloak_admin_username }}\n{{ keycloak_admin_email }}\n{{ keycloak_admin_password }}"
+      vars:
+        ansible_pipelining: true
+      register: keycloak_admin
+      changed_when: "'user created' in keycloak_admin.stdout"
+      failed_when: false
+      when:
+        - not ansible_check_mode
+        - keycloak_admin_username | length > 0
+      no_log: true
+
+    # Fixed messages from the helper, without personal data.
+    - name: Report the administrator result
+      ansible.builtin.assert:
+        that: keycloak_admin.rc == 0
+        fail_msg: "{{ keycloak_admin.stderr | default('no output') }}"
+        success_msg: "{{ keycloak_admin.stdout_lines | default([]) }}"
+      when: keycloak_admin is not skipped
