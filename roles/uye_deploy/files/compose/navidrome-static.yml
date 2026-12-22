@@ -1,0 +1,24 @@
+services:
+  static:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/var/cache/nginx, /run]
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    # infra-edge sends the icon and login background paths here.
+    ports: ["127.0.0.1:4534:80"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1/app/favicon.ico"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+      start_interval: 1s
+    networks: [public]
+networks:
+  public:
+    external: true
+    name: navidrome-net

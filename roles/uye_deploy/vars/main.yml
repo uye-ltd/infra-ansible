@@ -212,6 +212,9 @@ uye_deploy_networks:
   - {name: filebrowser-net, owner: filebrowser, internal: false}
   - {name: lexikon-web-net, owner: lexikon, internal: false}
   - {name: shm_default, owner: shm, internal: false, create: false}
+  # infra-edge reaches Navidrome through this network's gateway. The subnet must equal
+  # ExtAuth.TrustedSources in navidrome-hub (docker/navidrome/navidrome.toml).
+  - {name: navidrome-net, owner: navidrome-hub, subnet: 172.22.3.0/24, internal: false}
 
 # Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
 # creates its resources only after the signed release group verifies, via
@@ -231,6 +234,7 @@ uye_deploy_resource_owner_enabled:
   filebrowser: "{{ uye_deploy_filebrowser_enabled | bool }}"
   lexikon: "{{ uye_deploy_lexikon_enabled | bool }}"
   shm: "{{ uye_deploy_shm_enabled | bool }}"
+  navidrome-hub: "{{ uye_deploy_navidrome_enabled | bool }}"
 uye_deploy_resource_deferred_owners: [infra-postgres]
 
 # uyepress server environment (tasks/uyepress.yml). Managed values are rewritten every run;
@@ -305,3 +309,20 @@ uye_deploy_shm_api_mounts:
   - {source: "{{ uye_deploy_shm_config_path }}", target: /app/config, read_only: true}
   - {source: "{{ uye_deploy_shm_data_path }}", target: /app/data/shm, read_only: false}
   - {source: "{{ uye_deploy_shm_demo_data_path }}", target: /app/data/shm-demo, read_only: false}
+
+# Music server. The static container serves the custom icons and the login background.
+uye_deploy_group_navidrome:
+  name: navidrome-hub
+  github_repo: uye-ltd/navidrome-hub
+  workflow: ci.yml
+  images:
+    - {key: static, repo: ghcr.io/uye-ltd/navidrome-static, project: navidrome-hub, service: static,
+       manifest: navidrome-static.yml, health: healthy}
+    - {key: navidrome, repo: ghcr.io/uye-ltd/navidrome-hub, project: navidrome-hub, service: navidrome,
+       manifest: navidrome.yml, health: healthy}
+
+uye_deploy_navidrome_env_path: /etc/uye-deploy/secrets/navidrome.env
+# The former checkout: `data` still holds the live database, `.env` the key it was encrypted with.
+uye_deploy_navidrome_home: /home/rwrotson/navidrome-hub
+# On the music disk, so that losing the system disk does not take the backups with the database.
+uye_deploy_navidrome_backup_path: /data/.navidrome-backups

@@ -73,11 +73,6 @@ git_github_app:
   app_id: "3483504"
   installation_id: "126571070"
   key_path: /Users/macbook/.ssh/github-app-uye.pem
-git_repos:
-  - repo: "https://x-access-token:{{ git_app_token }}@github.com/uye-ltd/navidrome-hub.git"
-    dest: /home/rwrotson/navidrome-hub
-    version: main
-    user: rwrotson
 
 # uye_deploy (signed release executor)
 uye_deploy_github_org: uye-ltd
@@ -106,6 +101,8 @@ uye_deploy_shm_enabled: true
 uye_deploy_shm_config_path: /home/rwrotson/shm/config
 uye_deploy_shm_data_path: /home/rwrotson/shm/data/shm
 uye_deploy_shm_demo_data_path: /home/rwrotson/shm/data/shm-demo
+# Installed with playbooks/navidrome.yml, which also replaces the former hand-started containers.
+uye_deploy_navidrome_enabled: true
 uye_deploy_lexikon_wiktionary_user_agent: "Lexikon/1.0 ({{ edge_cert_email }})"
 
 # storage

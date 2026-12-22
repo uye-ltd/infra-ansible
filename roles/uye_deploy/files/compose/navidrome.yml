@@ -1,0 +1,52 @@
+services:
+  navidrome:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    # Includes ffmpeg, which runs in this container.
+    mem_limit: 2g
+    pids_limit: 512
+    # ND_PASSWORDENCRYPTIONKEY only; all other settings are in the image.
+    env_file: /etc/uye-deploy/secrets/navidrome.env
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    # Public through infra-edge only.
+    ports: ["127.0.0.1:4533:4533"]
+    volumes:
+      - type: bind
+        source: /home/rwrotson/navidrome-hub/data
+        target: /data
+        bind: {create_host_path: false}
+      # Only the music folders: the disk also holds the Filebrowser database and the backups below.
+      # A new top-level folder needs a mount here.
+      - type: bind
+        source: /data/russian_ark
+        target: /music/russian_ark
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /data/terra_incognita
+        target: /music/terra_incognita
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /data/.navidrome-backups
+        target: /backups
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:4533/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 150s
+      start_interval: 2s
+    networks: [public]
+networks:
+  public:
+    external: true
+    name: navidrome-net

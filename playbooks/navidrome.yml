@@ -1,0 +1,95 @@
+---
+# Install Navidrome as a signed release. On the first run it also replaces the containers that
+# `docker compose up` in the former checkout started: the executor refuses to take over an unsigned
+# image. Both signatures are verified and the database is backed up before anything stops. Later
+# runs skip the takeover. The new version migrates the database, so the old image must not be
+# started on it again without restoring that backup.
+- name: Install trusted Navidrome release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_navidrome_enabled: true
+    uye_deploy_timer_enabled: false
+    navidrome_images: [ghcr.io/uye-ltd/navidrome-static, ghcr.io/uye-ltd/navidrome-hub]
+  pre_tasks:
+    - name: Stop executor timer during the takeover
+      ansible.builtin.systemd_service:
+        name: uye-deploy.timer
+        state: stopped
+
+  roles:
+    - uye_deploy
+
+  tasks:
+    - name: Replace or update Navidrome
+      block:
+        - name: Find Navidrome containers
+          ansible.builtin.command:
+            argv: [docker, ps, --all, --filter, label=com.docker.compose.project=navidrome-hub,
+                   --format, "{% raw %}{{.Names}} {{.Image}}{% endraw %}"]
+          register: navidrome_containers
+          changed_when: false
+          check_mode: false
+
+        - name: Select containers that are not signed releases
+          ansible.builtin.set_fact:
+            navidrome_unsigned: >-
+              {{ navidrome_containers.stdout_lines | reject('search', ' ghcr\.io/uye-ltd/')
+                 | map('split', ' ') | map('first') | list }}
+
+        - name: Take over from the unsigned containers
+          when: navidrome_unsigned | length > 0
+          block:
+            - name: Verify the new release before stopping anything
+              ansible.builtin.command:
+                argv: [cosign, verify, --certificate-identity,
+                       "https://github.com/uye-ltd/navidrome-hub/.github/workflows/ci.yml@refs/heads/main",
+                       --certificate-oidc-issuer, "https://token.actions.githubusercontent.com", "{{ item }}:latest"]
+              loop: "{{ navidrome_images }}"
+              changed_when: false
+              check_mode: false
+
+            - name: Pull the new release to keep the downtime short
+              ansible.builtin.command:
+                argv: [docker, pull, --quiet, "{{ item }}:latest"]
+              loop: "{{ navidrome_images }}"
+              changed_when: true
+
+            - name: Stop the unsigned containers
+              ansible.builtin.command:
+                argv: "{{ ['docker', 'stop'] + navidrome_unsigned }}"
+              changed_when: true
+
+            # The container is stopped, so the database and its WAL are consistent.
+            - name: Copy the database next to the backups
+              ansible.builtin.shell:
+                cmd: >-
+                  set -eu;
+                  umask 077;
+                  dir={{ uye_deploy_navidrome_backup_path }}/before-signed-release-$(date -u +%Y%m%dT%H%M%SZ);
+                  mkdir "$dir";
+                  cp -p {{ uye_deploy_navidrome_home }}/data/navidrome.db* "$dir"/;
+                  test -s "$dir"/navidrome.db
+              changed_when: true
+
+            - name: Remove the unsigned containers
+              ansible.builtin.command:
+                argv: "{{ ['docker', 'rm'] + navidrome_unsigned }}"
+              changed_when: true
+
+        - name: Apply signed Navidrome release
+          ansible.builtin.include_role:
+            name: uye_deploy
+            tasks_from: apply.yml
+          vars:
+            uye_deploy_apply_target: navidrome-hub
+          # On the first dry run the group is not in the installed targets.json yet.
+          when: not ansible_check_mode or navidrome_unsigned | length == 0
+
+      # Also after a failure: the timer serves every other release group.
+      always:
+        - name: Re-enable executor timer
+          ansible.builtin.systemd_service:
+            name: uye-deploy.timer
+            state: started
+            enabled: true
