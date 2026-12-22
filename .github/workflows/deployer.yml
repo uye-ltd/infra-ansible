@@ -21,11 +21,11 @@ jobs:
       - run: pip install -r requirements.txt
       - run: ansible-galaxy collection install -r requirements.yml
       - run: >-
-          for playbook in uye-deploy postgres uye-mail keycloak observability telemetry mongodb rabbitmq uyepress proxy-service navidrome filebrowser;
+          for playbook in uye-deploy postgres uye-mail keycloak observability telemetry mongodb rabbitmq uyepress proxy-service navidrome filebrowser plex;
           do ansible-playbook --syntax-check "playbooks/$playbook.yml" || exit 1; done
       - run: >-
           ansible-lint playbooks/uye-deploy.yml
           playbooks/postgres.yml playbooks/uye-mail.yml playbooks/keycloak.yml playbooks/observability.yml playbooks/telemetry.yml playbooks/mongodb.yml
-          playbooks/rabbitmq.yml playbooks/uyepress.yml playbooks/proxy-service.yml playbooks/navidrome.yml playbooks/filebrowser.yml roles/uye_deploy
+          playbooks/rabbitmq.yml playbooks/uyepress.yml playbooks/proxy-service.yml playbooks/navidrome.yml playbooks/filebrowser.yml playbooks/plex.yml roles/uye_deploy
       - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - run: UYE_RUN_DOCKER_INTEGRATION=1 python3 tests/test_integration_executor.py -v

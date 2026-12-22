@@ -47,6 +47,7 @@ ansible-lint playbooks/<name>.yml
 | `proxy-service.yml` | uye_deploy | Networks, `/etc/uye-deploy/secrets/proxy-service.env` (tenant DSNs, encryption key once), tenant provision, signed proxy-service release. Run after `postgres.yml` with the proxy-service tenant merged |
 | `filebrowser.yml` | uye_deploy | Checks the published image, network, database (first run: moves it from the old systemd service; new server: creates it with `FILEBROWSER_ADMIN_PASSWORD`), signed filebrowser-setup release |
 | `navidrome.yml` | uye_deploy | Network, `/etc/uye-deploy/secrets/navidrome.env` (key copied once from the old checkout), backup directory on `/data`, signed navidrome-hub release. The first run backs up the database and replaces the hand-started containers |
+| `plex.yml` | uye_deploy | Volume/networks, signed plex-hub release, then on the server: asks for a plex.tv/claim token (never pass it with `-e`), creates missing libraries, writes `/etc/uye-deploy/secrets/plex/token` for the exporter |
 | `site.yml` | common → users → ufw → git → docker → wireguard → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout

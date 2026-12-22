@@ -1,0 +1,36 @@
+services:
+  exporter:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    environment:
+      PLEX_URL: http://plex:32400
+      PLEX_TOKEN_FILE: /run/plex/token
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    # The directory, not the file: playbooks/plex.yml writes the token after the first start.
+    volumes:
+      - type: bind
+        source: /etc/uye-deploy/secrets/plex
+        target: /run/plex
+        read_only: true
+        bind: {create_host_path: false}
+    expose: ["9594"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "9594"
+      uye.telemetry.job: plex
+    # Neither network has a way out: this container holds the owner's Plex token.
+    networks: [metrics, telemetry]
+networks:
+  metrics:
+    external: true
+    name: plex-metrics-net
+  telemetry:
+    external: true
+    name: telemetry-net

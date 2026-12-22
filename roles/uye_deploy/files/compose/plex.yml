@@ -1,0 +1,55 @@
+services:
+  plex:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # The init system starts as root and runs Plex as UID 1000. It needs KILL to stop Plex, and Plex
+    # needs more than Docker's default 10 seconds to close its database.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
+    stop_grace_period: 1m
+    security_opt: [no-new-privileges:true]
+    # Scans, conversion and audio analysis must leave room for the other services.
+    cpus: 2
+    mem_limit: 3g
+    pids_limit: 512
+    environment:
+      TZ: Europe/Moscow  # the maintenance window in preferences.conf
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    # LAN and WireGuard only, through infra-edge.
+    ports: ["127.0.0.1:32400:32400"]
+    tmpfs: ["/transcode:size=512m,mode=1777"]
+    volumes:
+      - config:/config
+      # Only the music folders, as for Navidrome. A new top-level folder needs a mount here and a
+      # line in plex-hub (docker/plex/root/usr/local/bin/plex-libraries).
+      - type: bind
+        source: /data/russian_ark
+        target: /music/russian_ark
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /data/terra_incognita
+        target: /music/terra_incognita
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, /healthcheck.sh]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 150s
+      start_interval: 2s
+    networks: [public, metrics]
+volumes:
+  config:
+    external: true
+    name: plex-hub_config
+networks:
+  public:
+    external: true
+    name: plex-net
+  metrics:
+    external: true
+    name: plex-metrics-net

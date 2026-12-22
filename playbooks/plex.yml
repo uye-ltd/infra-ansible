@@ -1,0 +1,152 @@
+---
+# Install or update Plex: volume, networks, the signed release, then once the owner's Plex account.
+# Libraries that do not exist yet are created, and the exporter gets the server's token. Safe to
+# rerun; every step keeps what already exists. Run it again after claiming the server anew.
+#
+# Merge plex-hub, wait for its CI and make both packages public first. Have https://plex.tv/claim
+# open: the first run asks for a token that is valid for 4 minutes.
+- name: Install trusted Plex release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_plex_enabled: true
+    uye_deploy_timer_enabled: false  # started again below, also after a failure
+    plex_images: [ghcr.io/uye-ltd/plex-hub, ghcr.io/uye-ltd/plex-exporter]
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without published images makes
+    # every executor cycle report an error.
+    - name: Look for the published signed images
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               https://github.com/uye-ltd/plex-hub/.github/workflows/ci.yml@refs/heads/main,
+               "{{ item }}:latest"]
+      environment:
+        HOME: /var/lib/uye-deploy
+      loop: "{{ plex_images }}"
+      register: plex_published
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed images
+      ansible.builtin.assert:
+        that: plex_published.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+        fail_msg: >-
+          {{ plex_images | join(' and ') }} must be published by plex-hub main, signed and public.
+          Merge it, wait for CI and make both packages public first.
+        success_msg: both images are published and signed
+  tasks:
+    # A timer cycle holds the executor lock for minutes, longer than apply.yml waits for it.
+    - name: Install the release with the executor timer stopped
+      block:
+        - name: Stop the executor timer
+          ansible.builtin.systemd_service:
+            name: uye-deploy.timer
+            state: stopped
+
+        - name: Install the release group
+          ansible.builtin.import_role:
+            name: uye_deploy
+
+        # A first --check does not write targets.json, so the executor does not know the group yet.
+        - name: Read the installed release groups
+          ansible.builtin.slurp:
+            src: /etc/uye-deploy/targets.json
+          register: plex_targets
+
+        # The executor gives one pull 180 seconds.
+        - name: Pull the release in advance
+          ansible.builtin.command:
+            argv: [docker, pull, --quiet, "{{ item }}:latest"]
+          loop: "{{ plex_images }}"
+          changed_when: false
+
+        - name: Apply the signed Plex release
+          ansible.builtin.include_role:
+            name: uye_deploy
+            tasks_from: apply.yml
+          vars:
+            uye_deploy_apply_target: plex-hub
+          when: >-
+            not ansible_check_mode or
+            'plex-hub' in (plex_targets.content | b64decode | from_json).groups | map(attribute='name')
+      always:
+        - name: Start the executor timer again
+          ansible.builtin.systemd_service:
+            name: uye-deploy.timer
+            state: started
+            enabled: true
+
+    - name: Set up the server
+      when: not ansible_check_mode
+      block:
+        - name: Find the Plex container
+          ansible.builtin.command:
+            argv: [docker, ps, --quiet, --filter, label=com.docker.compose.project=plex-hub,
+                   --filter, label=com.docker.compose.service=plex]
+          register: plex_container
+          changed_when: false
+          failed_when: plex_container.stdout_lines | length != 1
+
+        - name: Ask Plex whether it has an owner
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ plex_container.stdout }}", curl, -q, -fsS, -m, '10',
+                   "http://127.0.0.1:32400/identity"]
+          register: plex_identity
+          changed_when: false
+
+        - name: Claim the server
+          when: "'claimed=\"1\"' not in plex_identity.stdout"
+          block:
+            # The prompt is the only way in: do not pass the token with -e.
+            - name: Ask for a claim token
+              ansible.builtin.pause:
+                prompt: "Token from https://plex.tv/claim, signed in as the owner (input is hidden)"
+                echo: false
+              register: plex_claim
+
+            # Module arguments go over SSH stdin instead of a temporary file.
+            - name: Bind the server to the Plex account
+              ansible.builtin.command:
+                argv: [docker, exec, --interactive, "{{ plex_container.stdout }}", plex-claim]
+                stdin: "{{ plex_claim.user_input | trim }}"
+              vars:
+                ansible_pipelining: true
+              register: plex_claimed
+              changed_when: plex_claimed.stdout == 'claimed'
+              failed_when: false
+              no_log: true
+
+            # Fixed messages from the script, without the token.
+            - name: Report the claim result
+              ansible.builtin.assert:
+                that: plex_claimed.rc == 0
+                fail_msg: "{{ plex_claimed.stderr | default('plex-claim failed') }}. Run this playbook again."
+                success_msg: "{{ plex_claimed.stdout }}"
+
+        - name: Create missing music libraries
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ plex_container.stdout }}", plex-libraries]
+          register: plex_libraries
+          changed_when: "'created:' in plex_libraries.stdout"
+
+        - name: Read the server token
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ plex_container.stdout }}", plex-token]
+          register: plex_token
+          changed_when: false
+          no_log: true
+
+        # The exporter reads the file before every poll and needs no restart.
+        - name: Give the token to the exporter
+          ansible.builtin.copy:
+            content: "{{ plex_token.stdout }}\n"
+            dest: "{{ uye_deploy_plex_token_path }}"
+            owner: root
+            group: '1000'
+            mode: '0640'
+          vars:
+            ansible_pipelining: true
+          diff: false
+          no_log: true

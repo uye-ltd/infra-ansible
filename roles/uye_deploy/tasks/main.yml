@@ -71,7 +71,8 @@
          + ((uye_deploy_filebrowser_enabled | bool) | ternary([uye_deploy_group_filebrowser], []))
          + ((uye_deploy_lexikon_enabled | bool) | ternary([uye_deploy_group_lexikon], []))
          + ((uye_deploy_shm_enabled | bool) | ternary([uye_deploy_group_shm], []))
-         + ((uye_deploy_navidrome_enabled | bool) | ternary([uye_deploy_group_navidrome], [])) }}
+         + ((uye_deploy_navidrome_enabled | bool) | ternary([uye_deploy_group_navidrome], []))
+         + ((uye_deploy_plex_enabled | bool) | ternary([uye_deploy_group_plex], [])) }}
 
 # Resources come before manifests are validated and before targets.json lists a group.
 # Postgres is deferred to playbooks/postgres.yml (see uye_deploy_resource_deferred_owners).
@@ -154,6 +155,10 @@
 - name: Install Navidrome inputs when enabled
   ansible.builtin.include_tasks: navidrome.yml
   when: uye_deploy_navidrome_enabled | bool
+
+- name: Install Plex inputs when enabled
+  ansible.builtin.include_tasks: plex.yml
+  when: uye_deploy_plex_enabled | bool
 
 # Last: the first run stops the old service here, and the executor starts the new one.
 - name: Prepare the filebrowser database when enabled

@@ -6,6 +6,14 @@ PrivateKey = {{ wireguard_private_key }}
 PostUp = iptables -A FORWARD -i {{ wireguard_interface }} -j ACCEPT; iptables -t nat -A POSTROUTING -o {{ wireguard_nat_interface }} -j MASQUERADE
 PostDown = iptables -D FORWARD -i {{ wireguard_interface }} -j ACCEPT; iptables -t nat -D POSTROUTING -o {{ wireguard_nat_interface }} -j MASQUERADE
 {% endif %}
+{% if wireguard_guest_subnet %}
+{% set guest_allow = '-i %i -s ' ~ wireguard_guest_subnet ~ ' -d ' ~ wireguard_address.split('/')[0] ~ ' -p tcp -m multiport --dports ' ~ wireguard_guest_tcp_ports | join(',') ~ ' -j ACCEPT' %}
+{% set guest_drop = '-i %i -s ' ~ wireguard_guest_subnet ~ ' -j DROP' %}
+# Guests. The raw table comes before NAT, routing and every Docker or UFW chain. WireGuard drops
+# packets whose source is not in the peer's AllowedIPs, so a guest cannot use another address.
+PostUp = iptables -t raw -I PREROUTING {{ guest_drop }}; iptables -t raw -I PREROUTING {{ guest_allow }}
+PostDown = iptables -t raw -D PREROUTING {{ guest_allow }}; iptables -t raw -D PREROUTING {{ guest_drop }}
+{% endif %}
 
 {% for peer in wireguard_peers %}
 [Peer]

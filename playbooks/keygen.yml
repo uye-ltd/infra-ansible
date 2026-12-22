@@ -25,6 +25,12 @@
         address: "10.0.0.2/32"
       - name: android
         address: "10.0.0.3/32"
+      # A friend's device (README, "Adding a friend"): only traffic to the server enters the tunnel,
+      # and the device keeps its own DNS server.
+      # - name: anna-phone
+      #   address: "10.0.1.2/32"
+      #   allowed_ips: "10.0.0.1/32"
+      #   dns: false
 
   tasks:
     - name: Verify wg is available locally
@@ -106,6 +112,7 @@
         peer_private_key: "{{ wg_peers_keys[item.name].private_key }}"
         peer_psk: "{{ wg_peers_keys[item.name].psk }}"
         peer_dns: "{{ item.dns | default(true) }}"
+        peer_allowed_ips: "{{ item.allowed_ips | default(wg_client_allowed_ips) }}"
       when: _secrets_stat.stat.exists or not ansible_check_mode
 
     - name: Summary
