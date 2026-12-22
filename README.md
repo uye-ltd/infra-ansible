@@ -359,11 +359,11 @@ Order for the first install:
    email and temporary password; empty answers skip this. Do not pass them with `-e`. An existing
    user is left unchanged. Without a terminal the questions are skipped, so the step can be
    repeated later.
-5. Set `uye_deploy_keycloak_enabled: true` in `host_vars`. It is `false` until then, because
-   enabling the group without its tenant stops every playbook that uses the role, and listing it
-   without published images makes every executor cycle fail. Until it is `true`, running another
-   `uye_deploy` playbook drops the group from `targets.json`; Keycloak keeps running, but is no
-   longer updated.
+5. Set `uye_deploy_keycloak_enabled: true` in `host_vars` (done for `uye-home`). On a new host keep
+   it `false` until then: enabling the group without its tenant stops every playbook that uses the
+   role, and listing it without published images makes every executor cycle fail. Once Keycloak is
+   installed it must be `true`, or any other `uye_deploy` playbook drops the group from
+   `targets.json`; Keycloak keeps running, but is no longer updated.
 6. Merge the infra-edge site last.
 
 `-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
