@@ -65,6 +65,8 @@ uye_deploy_group_observability:
       secrets:
         GRAFANA_ADMIN_PASSWORD: /etc/uye-deploy/secrets/grafana-admin-password
         GRAFANA_SECRET_KEY: /etc/uye-deploy/secrets/grafana-secret-key
+        # Created by tasks/keycloak.yml, which also gives it to the realm configuration.
+        GRAFANA_OAUTH_CLIENT_SECRET: /etc/uye-deploy/secrets/grafana-oauth-client-secret
 
 uye_deploy_group_telemetry:
   name: infra-telemetry

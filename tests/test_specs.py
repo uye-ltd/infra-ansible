@@ -165,8 +165,31 @@ class TrustedSpecsTest(unittest.TestCase):
         config = compose_config('infra-observability', COMPOSE / 'grafana.yml')
         self.assertEqual({name: value['environment'] for name, value in config['secrets'].items()},
                          {'grafana_admin_password': 'GRAFANA_ADMIN_PASSWORD',
-                          'grafana_secret_key': 'GRAFANA_SECRET_KEY'})
-        self.assertNotIn('GRAFANA_ADMIN_PASSWORD', config['services']['grafana'].get('environment', {}))
+                          'grafana_secret_key': 'GRAFANA_SECRET_KEY',
+                          'grafana_oauth_client_secret': 'GRAFANA_OAUTH_CLIENT_SECRET'})
+        service = config['services']['grafana']
+        for name, value in service['environment'].items():
+            if name.endswith(('PASSWORD', 'SECRET', 'KEY')):
+                self.fail(f'{name} must be a file')
+            if name.endswith('__FILE'):
+                self.assertIn(value.removeprefix('/run/secrets/'), {s['target'] for s in service['secrets']})
+        self.assertEqual(len(service['secrets']), 3)
+
+    def test_grafana_reaches_keycloak_and_keeps_its_own_network(self):
+        config = compose_config('infra-observability', COMPOSE / 'grafana.yml')
+        self.assertEqual({config['networks'][n]['name'] for n in config['services']['grafana']['networks']},
+                         {'observability-net', 'auth-net'})
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        grafana = next(i for i in catalog['uye_deploy_group_observability']['images'] if i['key'] == 'grafana')
+        # One file feeds both sides, so the secrets cannot differ.
+        self.assertEqual(grafana['secrets']['GRAFANA_OAUTH_CLIENT_SECRET'],
+                         catalog['uye_deploy_keycloak_grafana_secret_path'])
+        # Without Keycloak neither the network nor the secret exists.
+        first = yaml.safe_load((ROLE / 'tasks/observability.yml').read_text())[0]
+        self.assertEqual(first['ansible.builtin.assert']['that'], 'uye_deploy_keycloak_enabled | bool')
+        # Keycloak's tasks create the secret before targets.json lists it for Grafana.
+        names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]
+        self.assertLess(names.index('Install Keycloak secrets when enabled'), names.index('Install executor allowlist'))
 
     def test_mongod_template_pins_digest_and_keeps_password_out_of_environment(self):
         path = self.rendered / 'mongodb.yml'
@@ -340,7 +363,8 @@ class TargetsTemplateTest(unittest.TestCase):
         secrets = {item['key']: item.get('secrets') for group in targets['groups'] for item in group['images']}
         self.assertEqual(secrets['postgres'], {'POSTGRES_PASSWORD': '/etc/uye-deploy/secrets/postgres-superuser'})
         self.assertEqual(secrets['pg-backup'], {'POSTGRES_PASSWORD': '/etc/uye-deploy/secrets/postgres-superuser'})
-        self.assertEqual(set(secrets['grafana']), {'GRAFANA_ADMIN_PASSWORD', 'GRAFANA_SECRET_KEY'})
+        self.assertEqual(set(secrets['grafana']), {'GRAFANA_ADMIN_PASSWORD', 'GRAFANA_SECRET_KEY',
+                                                   'GRAFANA_OAUTH_CLIENT_SECRET'})
         self.assertIsNone(secrets['prometheus'])
 
     def test_uyepress_group_uses_deploy_workflow_in_service_order(self):
