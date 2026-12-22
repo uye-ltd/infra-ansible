@@ -46,6 +46,7 @@ ansible-lint playbooks/<name>.yml
 | `rabbitmq.yml` | uye_deploy | Secrets, user snapshots, signed infra-rabbitmq release; executor hook syncs admin and users |
 | `uyepress.yml` | uye_deploy | Volume/networks, `/etc/uye-deploy/secrets/uyepress.env` (tenant DSNs, session secret once, `-e uyepress_admin_password_hash=...`, `-e @file` with `uyepress_app_env`), tenant provision, signed uyepress release. Run after `postgres.yml` with the uyepress tenant merged |
 | `proxy-service.yml` | uye_deploy | Networks, `/etc/uye-deploy/secrets/proxy-service.env` (tenant DSNs, encryption key once), tenant provision, signed proxy-service release. Run after `postgres.yml` with the proxy-service tenant merged |
+| `navidrome.yml` | uye_deploy | Network, `/etc/uye-deploy/secrets/navidrome.env` (key copied once from the old checkout), backup directory on `/data`, signed navidrome-hub release. The first run backs up the database and replaces the hand-started containers |
 | `site.yml` | common → users → ufw → git → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout

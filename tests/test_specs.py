@@ -48,6 +48,8 @@ EXPECTED = {
     'lexikon-web.yml': ('web', 'lexikon'),
     'shm-api.yml': ('api', 'shm'),
     'shm-web.yml': ('web', 'shm'),
+    'navidrome-static.yml': ('static', 'navidrome-hub'),
+    'navidrome.yml': ('navidrome', 'navidrome-hub'),
 }
 TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy-node.yml'}
 # Host access is limited to the required mounts for each service.
@@ -57,6 +59,11 @@ ALLOWED_BINDS = {
     'docker-proxy.yml': {'/var/run/docker.sock'},
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
     'shm-api.yml': {'/home/rwrotson/shm/config', '/home/rwrotson/shm/data/shm', '/home/rwrotson/shm/data/shm-demo'},
+    'navidrome.yml': {'/home/rwrotson/navidrome-hub/data', '/data', '/data/.navidrome-backups'},
+}
+WRITABLE_BINDS = {
+    'shm-api.yml': {'/app/data/shm', '/app/data/shm-demo'},
+    'navidrome.yml': {'/data', '/backups'},
 }
 NETWORK_MODE = {'edge.yml': 'host', 'alloy-node.yml': 'host', 'docker-proxy.yml': 'none'}
 CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
@@ -135,7 +142,7 @@ class TrustedSpecsTest(unittest.TestCase):
                 binds = [mount for mount in service.get('volumes', []) if mount['type'] == 'bind']
                 self.assertEqual({mount['source'] for mount in binds}, ALLOWED_BINDS.get(filename, set()))
                 for mount in binds:
-                    writable = filename == 'shm-api.yml' and mount['target'] in {'/app/data/shm', '/app/data/shm-demo'}
+                    writable = mount['target'] in WRITABLE_BINDS.get(filename, set())
                     self.assertEqual(mount.get('read_only', False), not writable)
                 for mount in service.get('volumes', []):
                     if filename != 'docker-proxy.yml':
@@ -338,6 +345,23 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertTrue(all(not mount['bind']['create_host_path']
                             for mount in api['services']['api']['volumes']))
 
+    def test_navidrome_is_loopback_only_and_matches_the_catalog_paths(self):
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        for manifest, service_name, published, target in (
+            ('navidrome.yml', 'navidrome', '4533', 4533), ('navidrome-static.yml', 'static', '4534', 80)):
+            with self.subTest(manifest=manifest):
+                service = compose_config('navidrome-hub', self.manifest(manifest))['services'][service_name]
+                self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                                 [('127.0.0.1', published, target)])
+        service = compose_config('navidrome-hub', self.manifest('navidrome.yml'))['services']['navidrome']
+        # Root would leave files in the data directory that a later non-root start cannot write.
+        self.assertEqual(service['user'], '1000:1000')
+        # A typo in a path must fail, not start Navidrome with an empty database.
+        self.assertTrue(all(not mount['bind']['create_host_path'] for mount in service['volumes']))
+        sources = {mount['target']: mount['source'] for mount in service['volumes']}
+        self.assertEqual(sources['/data'], catalog['uye_deploy_navidrome_home'] + '/data')
+        self.assertEqual(sources['/backups'], catalog['uye_deploy_navidrome_backup_path'])
+
     def test_uyepress_operator_env_cannot_override_managed_keys(self):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
         reserved = set(catalog['uye_deploy_uyepress_reserved_keys'])
@@ -368,19 +392,20 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        for name in ('proxy_service', 'lexikon', 'shm'):
+        for name in ('proxy_service', 'lexikon', 'shm', 'navidrome'):
             if flags.get(name):
                 active.append(catalog[f'uye_deploy_group_{name}'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, uye_mail=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True, proxy_service=True, lexikon=True, shm=True)
+                              uyepress=True, proxy_service=True, lexikon=True, shm=True, navidrome=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'uye-mail', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
-                          'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'lexikon', 'shm'])
+                          'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'lexikon', 'shm',
+                          'navidrome-hub'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 13)
+            self.assertEqual(len(executor.allowlist()), 14)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

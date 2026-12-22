@@ -1,0 +1,57 @@
+---
+# Environment and host directories of Navidrome. The encryption key is copied once from the former
+# checkout and never generated: with another key Navidrome cannot decrypt the stored passwords.
+- name: Inspect Navidrome data directory
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_navidrome_home }}/data"
+  register: uye_deploy_navidrome_data
+
+- name: Require the existing Navidrome data directory
+  ansible.builtin.assert:
+    that: uye_deploy_navidrome_data.stat.isdir | default(false)
+    fail_msg: "{{ uye_deploy_navidrome_home }}/data must already exist"
+
+- name: Create Navidrome backup directory on the music disk
+  ansible.builtin.file:
+    path: "{{ uye_deploy_navidrome_backup_path }}"
+    state: directory
+    owner: '1000'
+    group: '1000'
+    mode: '0700'
+
+- name: Check Navidrome environment
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_navidrome_env_path }}"
+  register: uye_deploy_navidrome_env
+
+- name: Install the existing Navidrome encryption key once
+  when: not uye_deploy_navidrome_env.stat.exists
+  block:
+    - name: Read the former Navidrome environment
+      ansible.builtin.slurp:
+        src: "{{ uye_deploy_navidrome_home }}/.env"
+      register: uye_deploy_navidrome_old_env
+      no_log: true
+
+    - name: Select the encryption key line
+      ansible.builtin.set_fact:
+        uye_deploy_navidrome_key_lines: >-
+          {{ uye_deploy_navidrome_old_env.content | b64decode
+             | regex_findall('(?m)^ND_PASSWORDENCRYPTIONKEY=\S+$') }}
+      no_log: true
+
+    - name: Require exactly one existing encryption key
+      ansible.builtin.assert:
+        that: uye_deploy_navidrome_key_lines | length == 1
+        fail_msg: "ND_PASSWORDENCRYPTIONKEY is not in {{ uye_deploy_navidrome_home }}/.env; restore it, do not generate one"
+      no_log: true
+
+    - name: Write Navidrome environment
+      ansible.builtin.copy:
+        content: "{{ uye_deploy_navidrome_key_lines | first }}\n"
+        dest: "{{ uye_deploy_navidrome_env_path }}"
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+      no_log: true
