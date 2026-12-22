@@ -92,9 +92,9 @@ uye_deploy_postgres_pgbouncer_runtime_enabled: true
 # Installed with playbooks/keycloak.yml (needs the Postgres tenant). If this is false, any other
 # uye_deploy playbook drops the group from targets.json and Keycloak is no longer updated.
 uye_deploy_keycloak_enabled: true
-# Set to true right after the first run of playbooks/uye-mail.yml. While it is true but the relay's
-# image or credentials are missing, every playbook that uses the role stops.
-uye_deploy_uye_mail_enabled: false
+# Installed with playbooks/uye-mail.yml. If this is false, any other uye_deploy playbook drops the
+# group from targets.json and the relay is no longer updated.
+uye_deploy_uye_mail_enabled: true
 uye_deploy_observability_enabled: true
 uye_deploy_telemetry_enabled: true
 uye_deploy_mongodb_enabled: true
