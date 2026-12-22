@@ -212,7 +212,8 @@ uye_deploy_uyepress_reserved_keys:
 uye_deploy_proxy_service_env_path: /etc/uye-deploy/secrets/proxy-service.env
 uye_deploy_proxy_service_managed_env:
   APP_ENVIRONMENT: production
-  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://proxy_service_app:{{ uye_deploy_proxy_service_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/proxy_service"
+  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://proxy_service_app:{{ uye_deploy_proxy_service_app_password }}\
+    @{{ uye_deploy_postgres_runtime_endpoint }}/proxy_service"
   APP_POSTGRES_ORM__MIGRATION_DSN: "postgresql+psycopg://proxy_service_owner:{{ uye_deploy_proxy_service_owner_password }}@postgres:5432/proxy_service"
   # Stays below the tenant's CONNECTION_LIMIT together with the default pool of 5.
   APP_POSTGRES_ORM__MAX_OVERFLOW: "5"
