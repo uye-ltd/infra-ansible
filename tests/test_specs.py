@@ -45,6 +45,7 @@ EXPECTED = {
     'uyepress-server.yml': ('uyepress-server', 'uyepress'),
     'uyepress-client.yml': ('uyepress-client', 'uyepress'),
     'proxy-service.yml': ('proxy-service', 'proxy-service'),
+    'uye-gate.yml': ('uye-gate', 'uye-gate'),
     'filebrowser.yml': ('filebrowser', 'filebrowser'),
     'lexikon-backend.yml': ('backend', 'lexikon'),
     'lexikon-web.yml': ('web', 'lexikon'),
@@ -318,6 +319,54 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertEqual(service['labels']['uye.telemetry.port'], '9000')
         self.assertIn('9000', service['expose'])
 
+    def test_uye_gate_follows_its_runtime_contract(self):
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        internal = {r['name']: r.get('internal') for r in catalog['uye_deploy_networks']}
+        config = compose_config('uye-gate', COMPOSE / 'uye-gate.yml')
+        service = config['services']['uye-gate']
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                         [('127.0.0.1', '8017', 8000)])
+        self.assertTrue(service['read_only'])
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+        self.assertNotIn('healthcheck', service)  # the image has it
+        self.assertNotIn('environment', service)  # everything comes from the root-owned file
+        # Keycloak calls http://uye-gate:8000: Compose gives the service name as alias on every network.
+        networks = {config['networks'][n]['name'] for n in service['networks']}
+        self.assertEqual(networks, {'auth-net', 'gate-net', 'postgres-net', 'telemetry-net', 'uye-gate-public'})
+        self.assertTrue(internal['auth-net'] and internal['gate-net'])
+        self.assertFalse(internal['uye-gate-public'])
+        self.assertIn(service['labels']['uye.telemetry.port'], service['expose'])
+        # The encryption key is seeded once; a managed value would overwrite it.
+        self.assertNotIn('APP_ENCRYPTION_KEY', catalog['uye_deploy_uye_gate_managed_env'])
+
+    def test_uye_gate_and_the_lexikon_backend_find_each_other(self):
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        config = compose_config('lexikon', COMPOSE / 'lexikon-backend.yml')
+        networks = {config['networks'][name]['name']: value or {}
+                    for name, value in config['services']['backend']['networks'].items()}
+        self.assertEqual(set(networks), {'postgres-net', 'proxy-net', 'auth-net', 'gate-net'})
+        self.assertEqual(networks['gate-net'].get('aliases'), ['lexikon-api'])
+        env = catalog['uye_deploy_uye_gate_managed_env']
+        self.assertEqual(env['APP_SITES__LEXIKON__UPSTREAM'], 'http://lexikon-api:8000')
+        # Both verify the same realm, and one secret feeds the gate and Keycloak.
+        tasks = yaml.safe_load((ROLE / 'tasks/lexikon.yml').read_text())
+        backend = next(task['vars']['uye_deploy_lexikon_keycloak_env'] for task in tasks
+                       if 'uye_deploy_lexikon_keycloak_env' in task.get('vars', {}))
+        self.assertEqual(set(backend), {'APP_KEYCLOAK__ISSUER', 'APP_KEYCLOAK__INTERNAL_URL'})
+        for name, value in backend.items():
+            self.assertEqual(env[name], value)
+        self.assertIn('uye_deploy_uye_gate_lexikon_secret', env['APP_SITES__LEXIKON__CLIENT_SECRET'])
+
+    def test_lexikon_networks_exist_wherever_its_manifest_is_installed(self):
+        owners = {r['name']: r['owner'] for r in
+                  yaml.safe_load((ROLE / 'vars/main.yml').read_text())['uye_deploy_networks']}
+        required = yaml.safe_load((ROLE / 'tasks/lexikon.yml').read_text())[0]['ansible.builtin.assert']['that']
+        for group in ('postgres', 'proxy_service', 'keycloak'):
+            self.assertIn(f'uye_deploy_{group}_enabled | bool', required)
+        for network in compose_config('lexikon', COMPOSE / 'lexikon-backend.yml')['networks'].values():
+            self.assertIn(owners[network['name']], {'lexikon', 'infra-postgres', 'proxy-service', 'infra-keycloak'})
+
     def test_uye_mail_follows_its_runtime_contract(self):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
         declared = {r['name']: r for r in catalog['uye_deploy_networks']}
@@ -442,6 +491,66 @@ class MailCredentialsTest(unittest.TestCase):
                 self.assertNotRegex(path.read_text(), r'uye_mail_smtp_(login|key)')
 
 
+class RecreateTest(unittest.TestCase):
+    """tasks/recreate.yml applies a new manifest to the running digest."""
+    DIGEST = 'ghcr.io/rwrotson/lexikon-backend@sha256:' + 'a' * 64
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.rendered = self.root / 'rendered.yml'
+        self.tasks = yaml.safe_load((ROLE / 'tasks/recreate.yml').read_text())
+
+    def script(self):
+        argv = next(t for t in self.tasks if 'ansible.builtin.command' in t)['ansible.builtin.command']['argv']
+        self.assertEqual(argv[:4], ['flock', '-w', '300', '/var/lib/uye-deploy/lock'])
+        docker = self.root / 'docker'
+        docker.write_text(f'#!/bin/sh\necho "$@" > {self.root}/argv\n')
+        docker.chmod(0o755)
+        return subprocess.run([*argv[4:7], 'sh', str(COMPOSE / 'lexikon-backend.yml'), str(self.rendered), 'lexikon', 'backend'],
+                              env={'PATH': f'{self.root}:/usr/bin:/bin'}, capture_output=True, text=True)
+
+    def test_the_running_digest_moves_into_the_new_manifest(self):
+        self.rendered.write_text(f'services:\n  backend:\n    image: {self.DIGEST}\n    networks: [postgres]\n')
+        result = self.script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.rendered.read_text(),
+                         (COMPOSE / 'lexikon-backend.yml').read_text().replace('__UYE_VERIFIED_IMAGE__', self.DIGEST))
+        self.assertEqual(self.rendered.stat().st_mode & 0o777, 0o600)
+        self.assertIn('--pull never', (self.root / 'argv').read_text())
+
+    def test_nothing_starts_without_a_signed_digest(self):
+        before = 'services:\n  backend:\n    image: ghcr.io/rwrotson/lexikon-backend:latest\n'
+        self.rendered.write_text(before)
+        self.assertNotEqual(self.script().returncode, 0)
+        self.assertEqual(self.rendered.read_text(), before)
+        self.assertFalse((self.root / 'argv').exists())
+
+    def test_only_a_changed_manifest_or_environment_recreates(self):
+        task = next(t for t in self.tasks if 'ansible.builtin.set_fact' in t)
+        expression = task['ansible.builtin.set_fact']['uye_deploy_recreate_needed'].strip()[2:-2]
+        manifest = (COMPOSE / 'lexikon-backend.yml').read_text()
+        env = jinja2.Environment()
+        # Ansible keeps backslashes in template literals; plain Jinja would interpret them.
+        expression = expression.replace('\\', '\\\\')
+        env.filters.update(b64decode=lambda value: base64.b64decode(value).decode(), bool=bool,
+                           regex_replace=lambda value, pattern, new: re.sub(pattern, new, value))
+
+        def needed(text, env_changed=False, exists=True):
+            return env.compile_expression(expression)(
+                uye_deploy_recreate_stat={'stat': {'exists': exists}}, uye_deploy_recreate_env_changed=env_changed,
+                uye_deploy_recreate_raw={'content': base64.b64encode(text.encode()).decode()},
+                uye_deploy_recreate_manifest='lexikon-backend.yml',
+                lookup=lambda _, path: (ROLE / 'files' / path).read_text().rstrip())
+
+        current = manifest.replace('__UYE_VERIFIED_IMAGE__', self.DIGEST)
+        self.assertFalse(needed(current))
+        self.assertTrue(needed(current, env_changed=True))
+        self.assertTrue(needed(current.replace('aliases: [lexikon-api]', 'aliases: []')))
+        self.assertFalse(needed(current, env_changed=True, exists=False))
+
+
 class TargetsTemplateTest(unittest.TestCase):
     def groups(self, **flags):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
@@ -450,20 +559,20 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        for name in ('proxy_service', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
+        for name in ('proxy_service', 'uye_gate', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
             if flags.get(name):
                 active.append(catalog[f'uye_deploy_group_{name}'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, uye_mail=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True, proxy_service=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
+                              uyepress=True, proxy_service=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'uye-mail', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
                           'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service',
-                          'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
+                          'uye-gate', 'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 16)
+            self.assertEqual(len(executor.allowlist()), 17)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

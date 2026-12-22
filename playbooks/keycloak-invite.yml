@@ -1,0 +1,58 @@
+---
+# Invite one person into the realm `uye` and give them access to Lexikon. Keycloak sends the mail
+# that verifies the address and sets the password; the link works for 3 days. Run it in a terminal.
+# Repeating it is safe: an existing password stays, and the mail goes out again only to someone who
+# has not finished.
+#
+# The prompts are the only way in: the values are never in git, on a command line, in a log or in a
+# file on the server. Do not pass them with -e.
+- name: Invite a user
+  hosts: servers
+  become: true
+  gather_facts: false
+  vars_prompt:
+    - name: keycloak_invite_email
+      prompt: "Email of the person to invite"
+      private: false
+      default: ""
+      unsafe: true
+    - name: keycloak_invite_first_name
+      prompt: "First name (empty: the person enters it at the first login)"
+      private: false
+      default: ""
+      unsafe: true
+    - name: keycloak_invite_last_name
+      prompt: "Last name (empty: the person enters it at the first login)"
+      private: false
+      default: ""
+      unsafe: true
+  tasks:
+    - name: Require an email
+      ansible.builtin.assert:
+        that: keycloak_invite_email | length > 0
+        fail_msg: No email was entered. Run this playbook in a terminal and answer the question.
+        quiet: true
+
+    # Module arguments go over SSH stdin instead of a temporary file. The helper reads the values
+    # from stdin and runs the accepted keycloak-config digest. It holds the executor lock, because
+    # only one configuration job may run.
+    - name: Create the user, grant access and send the mail
+      ansible.builtin.command:
+        argv: [flock, -w, '600', /var/lib/uye-deploy/lock,
+               /usr/local/libexec/uye-keycloak-sync, invite]
+        stdin: "{{ keycloak_invite_email }}\n{{ keycloak_invite_first_name }}\n{{ keycloak_invite_last_name }}"
+      vars:
+        ansible_pipelining: true
+      register: keycloak_invite
+      changed_when: keycloak_invite.rc == 0
+      failed_when: false
+      when: not ansible_check_mode
+      no_log: true
+
+    # Fixed messages from the helper, without personal data.
+    - name: Report the result
+      ansible.builtin.assert:
+        that: keycloak_invite.rc == 0
+        fail_msg: "{{ keycloak_invite.stderr | default('no output') }}"
+        success_msg: "{{ keycloak_invite.stdout_lines | default([]) }}"
+      when: keycloak_invite is not skipped

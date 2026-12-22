@@ -1,0 +1,48 @@
+services:
+  uye-gate:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    init: true
+    # Runtime contract: uye-gate README. The image has the health check and applies migrations with
+    # the owner DSN, which the service process does not keep. Built by tasks/uye-gate.yml.
+    env_file: /etc/uye-deploy/secrets/uye-gate.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 512m
+    pids_limit: 128
+    # Running requests get 20 s to finish.
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # Loopback only, for infra-edge.
+    ports: ["127.0.0.1:8017:8000"]
+    expose: ["8000"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "8000"
+      uye.telemetry.job: uye-gate
+    networks: [auth, gate, postgres, telemetry, public]
+networks:
+  # Tokens and keys at http://keycloak:8080; Keycloak calls http://uye-gate:8000 back at a logout.
+  auth:
+    external: true
+    name: auth-net
+  # Backends, for example http://lexikon-api:8000.
+  gate:
+    external: true
+    name: gate-net
+  postgres:
+    external: true
+    name: postgres-net
+  telemetry:
+    external: true
+    name: telemetry-net
+  # Carries the published port: Docker does not publish ports on internal networks.
+  public:
+    external: true
+    name: uye-gate-public

@@ -14,7 +14,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `edge` | Cloudflare DNS certificate and renewal timer |
 | `wireguard` | WireGuard VPN server |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, Lexikon and SHM applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, uye-gate, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -241,6 +241,12 @@ ansible-playbook -i inventory/hosts.yml playbooks/rabbitmq.yml
 # Keycloak (see "Keycloak" below for the order; asks for the first administrator)
 ansible-playbook -i inventory/hosts.yml playbooks/keycloak.yml
 
+# Invite a person into the realm uye with access to Lexikon (asks for the address)
+ansible-playbook -i inventory/hosts.yml playbooks/keycloak-invite.yml
+
+# Login gateway of the applications (see "uye-gate" below for the order)
+ansible-playbook -i inventory/hosts.yml playbooks/uye-gate.yml
+
 # Outbound mail relay (see "uye-mail" below for the order; reads the macOS Keychain)
 ansible-playbook -i inventory/hosts.yml playbooks/uye-mail.yml
 
@@ -282,6 +288,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | infra-portainer | always | portainer | none |
 | uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
 | proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
+| uye-gate | `uye_deploy_uye_gate_enabled` | uye-gate, the login gateway (`deploy.yml` workflow) | none |
 | filebrowser | `uye_deploy_filebrowser_enabled` | filebrowser (LAN/VPN file browser, repository filebrowser-setup) | none |
 | lexikon | `uye_deploy_lexikon_enabled` | Lexikon backend and web (`deploy.yml` workflow) | none |
 | shm | `uye_deploy_shm_enabled` | SHM API and web (`deploy.yml` workflow) | none |
@@ -305,9 +312,15 @@ verifies. Telemetry manifests are rendered from templates with the host's
 the telemetry group enabled; see below), `observability.yml` (Grafana needs Keycloak's network and
 client secret), `telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
 `uyepress.yml` (needs the uyepress Postgres tenant). `uye-mail.yml` needs Keycloak and telemetry; see
-"uye-mail" for its order with infra-keycloak. Each
+"uye-mail" for its order with infra-keycloak. `uye-gate.yml` comes after `keycloak.yml`. Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
+
+**A changed manifest or environment.** The executor recreates a service only when its image changes.
+A playbook installs a new manifest under `/etc/uye-deploy/compose/`, but a running container keeps the
+old one until the next release. For uye-gate and the Lexikon backend `tasks/recreate.yml` closes this
+gap: when the manifest differs from the one the container was started with, or the environment file
+changed, any playbook with the role recreates the container with the same signed digest.
 
 **Secrets** live in `/etc/uye-deploy/secrets/` (root, 0600; the directory is 0710 for the
 Postgres tenant job group). Ansible generates each missing value once with
@@ -319,7 +332,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
-| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET` |
+| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET` |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
 | `uye-mail/sasl_passwd` | Brevo SMTP login and key, copied from the Keychain of the control machine by `uye-mail.yml` |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
@@ -330,6 +343,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `navidrome.env` | `ND_PASSWORDENCRYPTIONKEY`, copied once from the former checkout and never generated: another key makes the stored passwords unreadable (keep a copy outside the server) |
 | `plex/token` | the Plex server's own token for the exporter, written by `plex.yml` |
 | `proxy-service.env` | proxy-service settings: DSNs from the tenant passwords and `APP_ENCRYPTION_KEY` (generated once; keep a copy outside the server) |
+| `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 
 User specs are copied as root-owned snapshots from the control machine's sibling checkouts
@@ -388,6 +402,19 @@ Therefore run `observability.yml` first, which installs the manifest without tou
 Grafana, and only then merge the infra-observability image that turns the login on. After
 replacing the secret file, run `keycloak.yml` (it updates the realm); Grafana reads the new value
 only when it is recreated, and until then only the local admin can log in.
+
+`LEXIKON_CLIENT_SECRET` is generated here and read by uye-gate from the same file. The hook demands
+exactly the keys it knows, so its key list and `keycloak-config.env` change in one run. An image that
+does not know a key ignores it; an image that needs a missing one fails without touching Keycloak.
+Therefore run `keycloak.yml` first and merge the infra-keycloak release that needs a new secret second.
+If the executor runs between the two steps of the playbook, the group reports
+`unexpected or missing keys` once and recovers in the next cycle.
+
+**Inviting a person.** `keycloak-invite.yml`, in a terminal, asks for the email and optional names. It
+creates the user in the realm `uye`, grants `access` to Lexikon and lets Keycloak send a mail with a link
+that verifies the address and sets the password. It works for 3 days. Repeat the playbook to send the
+mail again; an existing password stays, and someone who has finished gets no mail. The values are not
+stored on the server and do not appear in the output. Do not pass them with `-e`.
 
 `-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
 restoring the database. Do not change `UYE_CONFIG_CLIENT_SECRET` by itself; follow "Recovery" in
@@ -484,6 +511,34 @@ Order: merge `infra-postgres/postgres/tenants/proxy-service.conf` and run `postg
 `edge-prepare.yml` (certificate) and `wireguard.yml` (DNS), then `proxy-service.yml`. Merge the
 infra-edge site last.
 
+### uye-gate
+
+Compose project `uye-gate`, the login gateway of the applications. The runtime contract is in the
+[uye-gate README](https://github.com/uye-ltd/uye-gate#runtime-contract). Networks: `auth-net` (Keycloak
+in both directions), `gate-net` (internal; backends, today `http://lexikon-api:8000`), `postgres-net`,
+`telemetry-net` (metrics on 8000) and `uye-gate-public` for `127.0.0.1:8017`. `gate-net` belongs to the
+Lexikon group, because Lexikon's manifest names it.
+
+`/etc/uye-deploy/secrets/uye-gate.env` (root, 0600) is built by `roles/uye_deploy/tasks/uye-gate.yml`.
+`APP_ENCRYPTION_KEY` is generated once. It only protects sessions: after its loss everybody signs in
+again, so it needs no copy outside the server. Other values are rewritten every run.
+
+Order for the first install, each playbook with `--check --diff` first:
+
+1. uye-gate is released and its GHCR package is public; the playbook checks this first.
+2. Merge `infra-postgres/postgres/tenants/uye-gate.conf`, update that checkout, run `postgres.yml`.
+3. `keycloak.yml` creates `LEXIKON_CLIENT_SECRET`. Then merge the infra-keycloak release with the
+   Lexikon client. In the opposite order its job fails until the secret exists.
+4. `uye-gate.yml`. It requires `ok` and `200` from `http://127.0.0.1:8017/ready`.
+5. Set `uye_deploy_uye_gate_enabled: true` in `host_vars`. Until then any other `uye_deploy` playbook
+   stops instead of dropping the group from `targets.json`.
+6. Merge the infra-edge routes last.
+
+Way back: revert the infra-edge routes first, then the web release of Lexikon. The gate can keep
+running unused. To remove it, set the flag to `false`, run `uye-deploy.yml` with
+`-e uye_deploy_remove_groups=uye-gate`, then `sudo docker compose -p uye-gate down` on the server. Do
+not take `LEXIKON_CLIENT_SECRET` out of `keycloak-config.env`: the hook would fail.
+
 ### Lexikon and SHM releases
 
 The executor accepts `rwrotson/lexikon` and `rwrotson/shm` with the exact `deploy.yml`
@@ -499,8 +554,10 @@ corresponding inventory flags after preparing the prerequisites below.
   `/etc/uye-deploy/secrets/lexikon.env` with the backups. Supply the DeepL key through
   `uye_deploy_lexikon_deepl_api_key`. Ansible supplies the Wiktionary contact user agent
   from inventory. Run `edge-prepare.yml` for the TLS certificate and `wireguard.yml`
-  for internal DNS. The edge routes the API to `127.0.0.1:8014` and the SPA to
-  `127.0.0.1:8015`.
+  for internal DNS. The edge routes the SPA to `127.0.0.1:8015`, API tokens (`Bearer lx_...`) to
+  `127.0.0.1:8014` and browsers through uye-gate.
+  The backend verifies Keycloak tokens itself: it needs `auth-net` for the keys and `gate-net`, where
+  uye-gate finds it as `lexikon-api`, so the group requires Keycloak. `APP_KEYCLOAK__*` turn this login on.
 - **SHM** uses the existing Compose project `shm`, network `shm_default` and the three
   bind paths defined in host inventory. Only `api` and `web` are signed release targets.
   For the first signed cutover, run `uye-deploy.yml` with `-e uye_deploy_timer_enabled=false`.
@@ -508,6 +565,28 @@ corresponding inventory flags after preparing the prerequisites below.
   can adopt them without needing unsigned rollback images. Keep the legacy images and
   Compose checkout until the signed API and web are healthy. The web container publishes
   `127.0.0.1:8088` for the existing edge site.
+
+**Lexikon without the Keycloak login.** Set `uye_deploy_lexikon_keycloak_login: false` in `host_vars` and
+run `uye-deploy.yml`. It removes the two variables and recreates the backend. API tokens and passwords
+go on working; sessions through uye-gate get `401`.
+
+**Lexikon before the Keycloak login.** The executor accepts only new commits, so an old version comes
+back as a revert on `main` of lexikon. The database already has the migration `0007_oidc_subject`, and an
+image that does not contain it refuses to start; the executor then restores the current image. So keep
+the file of that migration in the revert, and nothing else is needed. For a revert without it, on the
+server:
+
+```bash
+sudo systemctl stop uye-deploy.timer   # then merge the revert and wait for its CI
+sudo docker compose -p lexikon -f /var/lib/uye-deploy/rendered/lexikon-backend.yml \
+  run --rm --no-deps backend alembic downgrade 0006_review_snapshots
+sudo /usr/local/libexec/uye-deploy --target lexikon
+sudo systemctl start uye-deploy.timer
+```
+
+The downgrade needs the current image and runs as `lexikon_owner`. The API, the macOS app included, fails
+between the second and the third command. Only the links between users and Keycloak accounts are lost; the
+next login restores them by verified email.
 
 Run `sudo /usr/local/libexec/uye-deploy --target GROUP` to apply the release and
 `sudo /usr/local/libexec/uye-deploy --audit-current --target GROUP` to verify what's

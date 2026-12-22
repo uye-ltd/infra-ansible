@@ -4,9 +4,10 @@
     that:
       - uye_deploy_postgres_enabled | bool
       - uye_deploy_proxy_service_enabled | bool
+      - uye_deploy_keycloak_enabled | bool
       - uye_deploy_lexikon_wiktionary_user_agent | length > 0
       - uye_deploy_lexikon_wiktionary_user_agent is not regex("['\\r\\n]")
-    fail_msg: Lexikon requires Postgres, proxy-service and a Wikimedia contact user agent.
+    fail_msg: Lexikon requires Postgres, proxy-service, Keycloak and a Wikimedia contact user agent.
 
 - name: Inspect the Postgres tenant credentials for Lexikon
   ansible.builtin.stat:
@@ -74,6 +75,25 @@
   when: uye_deploy_lexikon_app_password | length == 64
   no_log: true
 
+# Both or none: they turn the login through Keycloak on.
+- name: Set or remove the Keycloak settings of Lexikon
+  ansible.builtin.lineinfile:
+    path: /etc/uye-deploy/secrets/lexikon.env
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    state: "{{ (uye_deploy_lexikon_keycloak_login | bool) | ternary('present', 'absent') }}"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uye_deploy_lexikon_keycloak_env | dict2items }}"
+  vars:
+    uye_deploy_lexikon_keycloak_env:
+      APP_KEYCLOAK__ISSUER: https://auth.uye.rocks/realms/uye
+      APP_KEYCLOAK__INTERNAL_URL: http://keycloak:8080/realms/uye
+  when: uye_deploy_lexikon_app_password | length == 64
+  no_log: true
+
 - name: Validate the supplied DeepL settings
   ansible.builtin.assert:
     that: uye_deploy_lexikon_deepl_api_key is match('^[A-Za-z0-9_:-]+$')
@@ -97,19 +117,11 @@
     path: /etc/uye-deploy/secrets/lexikon.env
   register: uye_deploy_lexikon_env_after
 
-- name: Check for the executor's signed Lexikon backend manifest
-  ansible.builtin.stat:
-    path: /var/lib/uye-deploy/rendered/lexikon-backend.yml
-  register: uye_deploy_lexikon_rendered
-
-- name: Recreate the deployed Lexikon backend with changed settings
-  ansible.builtin.command:
-    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
-           docker, compose, --project-name, lexikon, --project-directory, /etc/uye-deploy/compose,
-           -f, /var/lib/uye-deploy/rendered/lexikon-backend.yml,
-           up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', backend]
-  when:
-    - not ansible_check_mode
-    - uye_deploy_lexikon_rendered.stat.exists
-    - uye_deploy_lexikon_env_before.stat.checksum | default('') != uye_deploy_lexikon_env_after.stat.checksum | default('')
-  changed_when: true
+- name: Recreate the deployed Lexikon backend when needed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: lexikon
+    uye_deploy_recreate_service: backend
+    uye_deploy_recreate_manifest: lexikon-backend.yml
+    uye_deploy_recreate_env_changed: >-
+      {{ uye_deploy_lexikon_env_before.stat.checksum | default('') != uye_deploy_lexikon_env_after.stat.checksum | default('') }}
