@@ -17,12 +17,12 @@
       default: ""
       unsafe: true
     - name: keycloak_invite_first_name
-      prompt: "First name (empty: the person enters it at the first login)"
+      prompt: "First name (empty: the link in the mail asks for it)"
       private: false
       default: ""
       unsafe: true
     - name: keycloak_invite_last_name
-      prompt: "Last name (empty: the person enters it at the first login)"
+      prompt: "Last name (empty: the link in the mail asks for it)"
       private: false
       default: ""
       unsafe: true
