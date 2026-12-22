@@ -534,8 +534,9 @@ Order for the first install, each playbook with `--check --diff` first:
    stops instead of dropping the group from `targets.json`.
 6. Merge the infra-edge routes last.
 
-Way back: revert the infra-edge routes first, then the web release of Lexikon. The gate can keep
-running unused. To remove it, set the flag to `false`, run `uye-deploy.yml` with
+Way back: revert the web release of Lexikon first, then the infra-edge routes: the old password form
+works through the gate as well, the new login button only with the routes. If the gate itself fails,
+revert infra-edge first. The gate can keep running unused. To remove it, set the flag to `false`, run `uye-deploy.yml` with
 `-e uye_deploy_remove_groups=uye-gate`, then `sudo docker compose -p uye-gate down` on the server. Do
 not take `LEXIKON_CLIENT_SECRET` out of `keycloak-config.env`: the hook would fail.
 
