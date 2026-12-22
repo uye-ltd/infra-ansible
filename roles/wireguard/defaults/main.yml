@@ -30,6 +30,12 @@ wireguard_lan_dns_address: ""
 wireguard_lan_dns_subnet: ""
 wireguard_lan_dns_upstream: "8.8.8.8"
 
+# Address range for guests: peers that may open only these TCP ports on the server's VPN address.
+# Everything else from them is dropped: other services, the home network, other peers and internet
+# access through the tunnel. Empty = no guests. Give such a peer allowed_ips from this range.
+wireguard_guest_subnet: ""
+wireguard_guest_tcp_ports: [443]
+
 # List of peer definitions.
 # - name: laptop
 #   public_key: "..."

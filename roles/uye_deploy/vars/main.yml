@@ -181,6 +181,7 @@ uye_deploy_volumes:
   - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
   - {name: uyepress_data, owner: uyepress}
   - {name: uye-mail_spool, owner: uye-mail}
+  - {name: plex-hub_config, owner: plex-hub}
 
 uye_deploy_networks:
   - {name: postgres-net, owner: infra-postgres, internal: false}
@@ -215,6 +216,10 @@ uye_deploy_networks:
   # infra-edge reaches Navidrome through this network's gateway. The subnet must equal
   # ExtAuth.TrustedSources in navidrome-hub (docker/navidrome/navidrome.toml).
   - {name: navidrome-net, owner: navidrome-hub, subnet: 172.22.3.0/24, internal: false}
+  # Plex publishes its loopback port and reaches plex.tv through plex-net. The exporter holds the
+  # owner's token and talks to Plex on plex-metrics-net, which has no egress.
+  - {name: plex-net, owner: plex-hub, internal: false}
+  - {name: plex-metrics-net, owner: plex-hub, internal: true}
 
 # Owners whose resources are managed by resources.yml. Postgres is deferred: playbooks/postgres.yml
 # creates its resources only after the signed release group verifies, via
@@ -235,6 +240,7 @@ uye_deploy_resource_owner_enabled:
   lexikon: "{{ uye_deploy_lexikon_enabled | bool }}"
   shm: "{{ uye_deploy_shm_enabled | bool }}"
   navidrome-hub: "{{ uye_deploy_navidrome_enabled | bool }}"
+  plex-hub: "{{ uye_deploy_plex_enabled | bool }}"
 uye_deploy_resource_deferred_owners: [infra-postgres]
 
 # uyepress server environment (tasks/uyepress.yml). Managed values are rewritten every run;
@@ -326,3 +332,17 @@ uye_deploy_navidrome_env_path: /etc/uye-deploy/secrets/navidrome.env
 uye_deploy_navidrome_home: /home/rwrotson/navidrome-hub
 # On the music disk, so that losing the system disk does not take the backups with the database.
 uye_deploy_navidrome_backup_path: /data/.navidrome-backups
+
+# Plex for the same music. The exporter follows the server it reads.
+uye_deploy_group_plex:
+  name: plex-hub
+  github_repo: uye-ltd/plex-hub
+  workflow: ci.yml
+  images:
+    - {key: plex, repo: ghcr.io/uye-ltd/plex-hub, project: plex-hub, service: plex,
+       manifest: plex.yml, health: healthy}
+    - {key: exporter, repo: ghcr.io/uye-ltd/plex-exporter, project: plex-hub, service: exporter,
+       manifest: plex-exporter.yml, health: healthy}
+
+# The server's own token, readable by the exporter (GID 1000). playbooks/plex.yml writes it.
+uye_deploy_plex_token_path: /etc/uye-deploy/secrets/plex/token

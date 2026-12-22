@@ -1,0 +1,15 @@
+---
+# Host inputs of Plex. The token file is written by playbooks/plex.yml once the server has an owner;
+# until then the exporter reports only whether Plex is up.
+- name: Require Plex dependencies
+  ansible.builtin.assert:
+    that: uye_deploy_telemetry_enabled | bool
+    fail_msg: Plex requires the telemetry release group (it owns telemetry-net).
+
+- name: Create the Plex token directory for the exporter
+  ansible.builtin.file:
+    path: "{{ uye_deploy_plex_token_path | dirname }}"
+    state: directory
+    owner: root
+    group: '1000'
+    mode: '0750'

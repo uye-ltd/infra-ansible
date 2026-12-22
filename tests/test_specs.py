@@ -51,6 +51,8 @@ EXPECTED = {
     'shm-web.yml': ('web', 'shm'),
     'navidrome-static.yml': ('static', 'navidrome-hub'),
     'navidrome.yml': ('navidrome', 'navidrome-hub'),
+    'plex.yml': ('plex', 'plex-hub'),
+    'plex-exporter.yml': ('exporter', 'plex-hub'),
 }
 TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy-node.yml'}
 # Host access is limited to the required mounts for each service.
@@ -63,6 +65,8 @@ ALLOWED_BINDS = {
     'shm-api.yml': {'/home/rwrotson/shm/config', '/home/rwrotson/shm/data/shm', '/home/rwrotson/shm/data/shm-demo'},
     'navidrome.yml': {'/home/rwrotson/navidrome-hub/data', '/data/russian_ark', '/data/terra_incognita',
                       '/data/.navidrome-backups'},
+    'plex.yml': {'/data/russian_ark', '/data/terra_incognita'},
+    'plex-exporter.yml': {'/etc/uye-deploy/secrets/plex'},
 }
 WRITABLE_BINDS = {
     'filebrowser.yml': {'/srv', '/database'},
@@ -72,6 +76,7 @@ WRITABLE_BINDS = {
 NETWORK_MODE = {'edge.yml': 'host', 'alloy-node.yml': 'host', 'docker-proxy.yml': 'none'}
 CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
            'uye-mail.yml': {'DAC_OVERRIDE', 'SETUID', 'SETGID'},
+           'plex.yml': {'CHOWN', 'DAC_OVERRIDE', 'KILL', 'SETGID', 'SETUID'},
            'uyepress-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
 PID_HOST = {'alloy-node.yml'}
 GIDS = {'uye_deploy_docker_gid': '988', 'uye_deploy_journal_gid': '101'}
@@ -388,6 +393,32 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertEqual(sources['/data'], catalog['uye_deploy_navidrome_home'] + '/data')
         self.assertEqual(sources['/backups'], catalog['uye_deploy_navidrome_backup_path'])
 
+    def test_plex_is_loopback_only_and_can_stop_cleanly(self):
+        service = compose_config('plex-hub', self.manifest('plex.yml'))['services']['plex']
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                         [('127.0.0.1', '32400', 32400)])
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        # Plex takes about 10 seconds to close its database; after the timeout Docker kills it.
+        self.assertEqual(service['stop_grace_period'], '1m0s')
+        self.assertTrue(all(not mount['bind']['create_host_path']
+                            for mount in service['volumes'] if mount['type'] == 'bind'))
+
+    def test_plex_exporter_holds_the_token_without_egress(self):
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        internal = {r['name']: r.get('internal') for r in catalog['uye_deploy_networks']}
+        config = compose_config('plex-hub', self.manifest('plex-exporter.yml'))
+        service = config['services']['exporter']
+        self.assertNotIn('ports', service)
+        self.assertTrue(service['read_only'])
+        networks = {config['networks'][n]['name'] for n in service['networks']}
+        self.assertEqual(networks, {'plex-metrics-net', 'telemetry-net'})
+        self.assertTrue(all(internal[name] for name in networks))
+        mount = service['volumes'][0]
+        token = Path(catalog['uye_deploy_plex_token_path'])
+        self.assertEqual(mount['source'], str(token.parent))
+        self.assertEqual(service['environment']['PLEX_TOKEN_FILE'], f"{mount['target']}/{token.name}")
+        self.assertIn(service['labels']['uye.telemetry.port'], service['expose'])
+
     def test_uyepress_operator_env_cannot_override_managed_keys(self):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
         reserved = set(catalog['uye_deploy_uyepress_reserved_keys'])
@@ -418,20 +449,20 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        for name in ('proxy_service', 'filebrowser', 'lexikon', 'shm', 'navidrome'):
+        for name in ('proxy_service', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
             if flags.get(name):
                 active.append(catalog[f'uye_deploy_group_{name}'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, uye_mail=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True, proxy_service=True, filebrowser=True, lexikon=True, shm=True, navidrome=True)
+                              uyepress=True, proxy_service=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'uye-mail', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
                           'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service',
-                          'filebrowser', 'lexikon', 'shm', 'navidrome-hub'])
+                          'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 15)
+            self.assertEqual(len(executor.allowlist()), 16)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

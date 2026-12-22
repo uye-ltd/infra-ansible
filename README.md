@@ -281,6 +281,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | lexikon | `uye_deploy_lexikon_enabled` | Lexikon backend and web (`deploy.yml` workflow) | none |
 | shm | `uye_deploy_shm_enabled` | SHM API and web (`deploy.yml` workflow) | none |
 | navidrome-hub | `uye_deploy_navidrome_enabled` | static (icons, login background), navidrome | none |
+| plex-hub | `uye_deploy_plex_enabled` | plex, exporter | none |
 
 Sync hooks run after the release is accepted. A failure marks the group
 `error` with `reason: "user sync failed: ..."` in `/run/uye-deploy/status.json` and makes the
@@ -322,6 +323,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `rabbitmq-users.env` | `RABBITMQ_USER_<NAME>` per `infra-rabbitmq/rabbitmq/users/<name>.user` |
 | `edge.env` | rendered from inventory |
 | `navidrome.env` | `ND_PASSWORDENCRYPTIONKEY`, copied once from the former checkout and never generated: another key makes the stored passwords unreadable (keep a copy outside the server) |
+| `plex/token` | the Plex server's own token for the exporter, written by `plex.yml` |
 | `proxy-service.env` | proxy-service settings: DSNs from the tenant passwords and `APP_ENCRYPTION_KEY` (generated once; keep a copy outside the server) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 
@@ -925,6 +927,41 @@ In Termius: add a new host with address `10.0.0.1`, port `22`, username `rwrotso
    > **Note:** The wireguard role handler restarts `wg-quick@wg0` (not `wg syncconf`), so existing sessions for other peers will briefly drop and reconnect. This ensures PostUp iptables rules are always re-applied.
 
 7. Import `secrets/clients/ipad.conf` on the new device.
+
+### Adding a friend
+
+A friend's device gets an address in `wireguard_guest_subnet` (`10.0.1.0/24`). It can open only
+`https://10.0.0.1`, where `infra-edge` serves Plex to it, the public sites as to anyone, and 403 for
+every other site. Other services, the home network, other peers and internet access through the
+tunnel are closed on the server, whatever the device's own profile says.
+
+Before the first friend, create the DNS record `A plex.uye.rocks → 10.0.0.1` in Cloudflare without the
+proxy. Friends then keep their own DNS server. Some home routers drop public names with private
+addresses (DNS rebind protection); such a friend needs another DNS server, for example `1.1.1.1`.
+
+1. Append keys for the device to `secrets/wireguard.yml`; `wg_peers_keys` must be the last block there:
+
+   ```bash
+   n=anna-phone; k=$(wg genkey); printf '  %s:\n    private_key: "%s"\n    public_key: "%s"\n    psk: "%s"\n' "$n" "$k" "$(echo "$k" | wg pubkey)" "$(wg genpsk)" >> secrets/wireguard.yml
+   ```
+
+2. Add the peer to `wireguard_peers` in `inventory/host_vars/uye-home.yml`, with the next free address:
+
+   ```yaml
+     - name: anna-phone
+       public_key: "{{ wg_peers_keys['anna-phone'].public_key }}"
+       preshared_key: "{{ wg_peers_keys['anna-phone'].psk }}"
+       allowed_ips: "10.0.1.2/32"
+       persistent_keepalive: 25
+   ```
+
+3. Add it to `wg_peers` in `playbooks/keygen.yml`; the commented example there has the guest settings.
+4. Run `ansible-playbook playbooks/keygen.yml`, then
+   `ansible-playbook -i inventory/hosts.yml playbooks/wireguard.yml` (all tunnels reconnect).
+5. Send `secrets/clients/anna-phone.conf` over a private channel, and invite the friend's Plex account
+   to the libraries in Plex.
+
+To remove a friend, delete the peer in steps 2 and 3, run `wireguard.yml`, and remove the account in Plex.
 
 ### Rotating keys
 
