@@ -103,6 +103,8 @@ uye_deploy_shm_data_path: /home/rwrotson/shm/data/shm
 uye_deploy_shm_demo_data_path: /home/rwrotson/shm/data/shm-demo
 # Installed with playbooks/navidrome.yml, which also replaces the former hand-started containers.
 uye_deploy_navidrome_enabled: true
+# Installed with playbooks/filebrowser.yml, which also moved the database of the old systemd service.
+uye_deploy_filebrowser_enabled: true
 uye_deploy_lexikon_wiktionary_user_agent: "Lexikon/1.0 ({{ edge_cert_email }})"
 
 # storage
