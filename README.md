@@ -13,7 +13,6 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `git` | Clone and keep in sync git repositories (public HTTPS + private via GitHub App) |
 | `edge` | Cloudflare DNS certificate and renewal timer |
 | `wireguard` | WireGuard VPN server |
-| `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
 | `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, Lexikon and SHM applications |
 
@@ -220,7 +219,7 @@ ansible-playbook -i inventory/hosts.yml playbooks/git.yml
 # Set up WireGuard VPN (run keygen.yml first — see "Setting up WireGuard VPN" below)
 ansible-playbook -i inventory/hosts.yml playbooks/wireguard.yml
 
-# Deploy FileBrowser web UI (requires filebrowser_admin_password secret)
+# filebrowser (see "filebrowser" below)
 ansible-playbook -i inventory/hosts.yml playbooks/filebrowser.yml
 
 # Mount block devices (configure storage_mounts in host_vars first)
@@ -278,6 +277,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | infra-portainer | always | portainer | none |
 | uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
 | proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
+| filebrowser | `uye_deploy_filebrowser_enabled` | filebrowser (LAN/VPN file browser, repository filebrowser-setup) | none |
 | lexikon | `uye_deploy_lexikon_enabled` | Lexikon backend and web (`deploy.yml` workflow) | none |
 | shm | `uye_deploy_shm_enabled` | SHM API and web (`deploy.yml` workflow) | none |
 
@@ -383,6 +383,27 @@ only when it is recreated, and until then only the local admin can log in.
 `-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
 restoring the database. Do not change `UYE_CONFIG_CLIENT_SECRET` by itself; follow "Recovery" in
 the infra-keycloak README.
+
+### filebrowser
+
+Compose project `filebrowser`, built by [filebrowser-setup](https://github.com/uye-ltd/filebrowser-setup).
+It serves `/data` on `127.0.0.1:3001` behind infra-edge (LAN and VPN only). Upstream is archived and
+gets no security fixes, so the container runs without capabilities and sees only `/data` and its
+database, `/var/lib/filebrowser/database/filebrowser.db`. Users and passwords live in that database.
+
+First run of `filebrowser.yml` (`--check --diff` first):
+
+1. The signed image must be published and the GHCR package public; the playbook checks this.
+2. It stops the old `filebrowser.service` and copies its database. The old unit, binary and
+   database stay in place.
+3. Set `uye_deploy_filebrowser_enabled: true` in `host_vars`. Until then any other `uye_deploy`
+   playbook drops the group from `targets.json`.
+
+There is no automatic rollback of the first run. To return to the systemd service, set the flag to
+`false`, run `uye-deploy.yml`, then on the server run `docker compose -p filebrowser down` and
+`systemctl enable --now filebrowser.service`. Changes made to users and shares after the move are lost.
+
+The executor rolls back images, not data: copy the database before changing the filebrowser version.
 
 ### uye-mail
 

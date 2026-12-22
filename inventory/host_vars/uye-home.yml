@@ -59,17 +59,14 @@ wireguard_peers:
     allowed_ips: "10.0.0.3/32"
     persistent_keepalive: 25
 
-# filebrowser
-filebrowser_address: "127.0.0.1"
-filebrowser_admin_password: >-
+# filebrowser: used only to create a new database (playbooks/filebrowser.yml)
+uye_deploy_filebrowser_admin_password: >-
   {{ lookup('community.general.onepassword', 'filebrowser-admin-password', errors='ignore')
      or lookup('env', 'FILEBROWSER_ADMIN_PASSWORD')
      or (lookup('ansible.builtin.file', inventory_dir + '/../.env', errors='ignore')
          | default('', true)
          | regex_findall('(?m)^FILEBROWSER_ADMIN_PASSWORD=(.+)$')
          | join('')) }}
-filebrowser_user: rwrotson
-filebrowser_root_dir: /data
 
 # git
 git_github_app:

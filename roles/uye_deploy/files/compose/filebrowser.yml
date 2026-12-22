@@ -1,0 +1,35 @@
+services:
+  filebrowser:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Upstream is archived and gets no security fixes, so the container sees only the served
+    # directory and its own database. The config and the health check are in the image.
+    user: "1000:1000"
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # Loopback only: infra-edge limits filebrowser.uye.rocks to LAN and VPN.
+    ports: ["127.0.0.1:3001:8080"]
+    volumes:
+      - type: bind
+        source: /data
+        target: /srv
+        bind: {create_host_path: false}
+      # Prepared by tasks/filebrowser.yml. Without a database filebrowser would create one with a
+      # random admin password in its log.
+      - type: bind
+        source: /var/lib/filebrowser/database
+        target: /database
+        bind: {create_host_path: false}
+    networks: [filebrowser]
+networks:
+  filebrowser:
+    external: true
+    name: filebrowser-net

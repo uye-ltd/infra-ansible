@@ -44,6 +44,7 @@ EXPECTED = {
     'uyepress-server.yml': ('uyepress-server', 'uyepress'),
     'uyepress-client.yml': ('uyepress-client', 'uyepress'),
     'proxy-service.yml': ('proxy-service', 'proxy-service'),
+    'filebrowser.yml': ('filebrowser', 'filebrowser'),
     'lexikon-backend.yml': ('backend', 'lexikon'),
     'lexikon-web.yml': ('web', 'lexikon'),
     'shm-api.yml': ('api', 'shm'),
@@ -54,9 +55,14 @@ TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy
 ALLOWED_BINDS = {
     'pgbouncer.yml': {'/etc/uye-deploy/secrets/pgbouncer'},
     'uye-mail.yml': {'/etc/uye-deploy/secrets/uye-mail'},
+    'filebrowser.yml': {'/data', '/var/lib/filebrowser/database'},
     'docker-proxy.yml': {'/var/run/docker.sock'},
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
     'shm-api.yml': {'/home/rwrotson/shm/config', '/home/rwrotson/shm/data/shm', '/home/rwrotson/shm/data/shm-demo'},
+}
+WRITABLE_BINDS = {
+    'filebrowser.yml': {'/srv', '/database'},
+    'shm-api.yml': {'/app/data/shm', '/app/data/shm-demo'},
 }
 NETWORK_MODE = {'edge.yml': 'host', 'alloy-node.yml': 'host', 'docker-proxy.yml': 'none'}
 CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
@@ -135,7 +141,7 @@ class TrustedSpecsTest(unittest.TestCase):
                 binds = [mount for mount in service.get('volumes', []) if mount['type'] == 'bind']
                 self.assertEqual({mount['source'] for mount in binds}, ALLOWED_BINDS.get(filename, set()))
                 for mount in binds:
-                    writable = filename == 'shm-api.yml' and mount['target'] in {'/app/data/shm', '/app/data/shm-demo'}
+                    writable = mount['target'] in WRITABLE_BINDS.get(filename, set())
                     self.assertEqual(mount.get('read_only', False), not writable)
                 for mount in service.get('volumes', []):
                     if filename != 'docker-proxy.yml':
@@ -156,6 +162,23 @@ class TrustedSpecsTest(unittest.TestCase):
         node = compose_config('infra-telemetry', self.manifest('alloy-node.yml'))['services']['alloy-node']
         self.assertEqual(proxy['group_add'], ['988'])
         self.assertEqual(node['group_add'], ['101'])
+
+    def test_filebrowser_is_confined(self):
+        service = compose_config('filebrowser', self.manifest('filebrowser.yml'))['services']['filebrowser']
+        self.assertEqual(service['user'], '1000:1000')
+        self.assertTrue(service['read_only'])
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                         [('127.0.0.1', '3001', 8080)])
+        for mount in service['volumes']:
+            # A missing host directory must stop the start, not appear as an empty one.
+            self.assertFalse(mount['bind'].get('create_host_path', False), mount['source'])
+
+    def test_filebrowser_database_is_ready_before_the_allowlist(self):
+        names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]
+        self.assertLess(names.index('Prepare the filebrowser database when enabled'),
+                        names.index('Install executor allowlist'))
 
     def test_pgbouncer_secret_mount_and_port_are_private(self):
         service = compose_config('infra-postgres', self.manifest('pgbouncer.yml'))['services']['pgbouncer']
@@ -368,19 +391,20 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        for name in ('proxy_service', 'lexikon', 'shm'):
+        for name in ('proxy_service', 'filebrowser', 'lexikon', 'shm'):
             if flags.get(name):
                 active.append(catalog[f'uye_deploy_group_{name}'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, uye_mail=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True, proxy_service=True, lexikon=True, shm=True)
+                              uyepress=True, proxy_service=True, filebrowser=True, lexikon=True, shm=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'uye-mail', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
-                          'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'lexikon', 'shm'])
+                          'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'filebrowser',
+                          'lexikon', 'shm'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 13)
+            self.assertEqual(len(executor.allowlist()), 14)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

@@ -1,0 +1,123 @@
+---
+# Make sure /var/lib/filebrowser/database holds a database before targets.json lists the group: the
+# timer may deploy it at once, and filebrowser without a database creates a new one with a random
+# admin password in its log. The database comes from the old systemd service, or is created.
+# The old database, unit and binary are left untouched for a rollback.
+- name: Look for the filebrowser databases, the old unit and the served directory
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ uye_deploy_filebrowser_database_dir }}/filebrowser.db"
+    - "{{ uye_deploy_filebrowser_legacy_database }}"
+    - /etc/systemd/system/filebrowser.service
+    - /data
+  register: uye_deploy_filebrowser_paths
+
+- name: Read the state of the old filebrowser service
+  ansible.builtin.command:
+    argv: [systemctl, is-active, filebrowser.service]
+  register: uye_deploy_filebrowser_legacy_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Note what has to be prepared
+  ansible.builtin.set_fact:
+    uye_deploy_filebrowser_ready: "{{ uye_deploy_filebrowser_paths.results[0].stat.exists }}"
+    uye_deploy_filebrowser_legacy: "{{ uye_deploy_filebrowser_paths.results[1].stat.exists }}"
+    uye_deploy_filebrowser_legacy_unit: "{{ uye_deploy_filebrowser_paths.results[2].stat.exists }}"
+
+- name: Require the served directory and no competing service
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_filebrowser_paths.results[3].stat.isdir | default(false)
+      - not (uye_deploy_filebrowser_ready | bool and uye_deploy_filebrowser_legacy_state.stdout == 'active')
+    fail_msg: >-
+      /data must exist, and filebrowser.service must not run next to an already migrated database.
+      After a rollback, move {{ uye_deploy_filebrowser_database_dir }}/filebrowser.db away first, so
+      that the current database is copied again.
+    success_msg: filebrowser can be prepared
+
+- name: Create the filebrowser database directory
+  ansible.builtin.file:
+    path: "{{ uye_deploy_filebrowser_database_dir }}"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: '0700'
+
+- name: Move the database of the old filebrowser service
+  when:
+    - not uye_deploy_filebrowser_ready | bool
+    - uye_deploy_filebrowser_legacy | bool
+  block:
+    # The database must not change while it is copied.
+    - name: Stop and disable the old filebrowser service
+      ansible.builtin.systemd_service:
+        name: filebrowser.service
+        state: stopped
+        enabled: false
+      when: uye_deploy_filebrowser_legacy_unit | bool
+
+    - name: Copy the old filebrowser database
+      ansible.builtin.copy:
+        src: "{{ uye_deploy_filebrowser_legacy_database }}"
+        dest: "{{ uye_deploy_filebrowser_database_dir }}/filebrowser.db"
+        remote_src: true
+        owner: "1000"
+        group: "1000"
+        mode: '0600'
+      # The directory above is only simulated in --check.
+      when: not ansible_check_mode
+
+- name: Create a new filebrowser database
+  when:
+    - not uye_deploy_filebrowser_ready | bool
+    - not uye_deploy_filebrowser_legacy | bool
+  block:
+    - name: Require the image and an admin password
+      ansible.builtin.assert:
+        that:
+          - uye_deploy_filebrowser_image | length > 0
+          - uye_deploy_filebrowser_admin_password | length >= 12
+        fail_msg: >-
+          Run playbooks/filebrowser.yml with FILEBROWSER_ADMIN_PASSWORD set to at least 12 characters.
+        success_msg: the image and the admin password are available
+
+    # Built aside, so a failed step never leaves a database without an administrator.
+    - name: Prepare an empty directory for the new database
+      ansible.builtin.file:
+        path: "{{ uye_deploy_filebrowser_database_dir }}.new"
+        state: "{{ item }}"
+        owner: "1000"
+        group: "1000"
+        mode: '0700'
+      loop: [absent, directory]
+
+    - name: Create the database and its administrator
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --network, none, --user, '1000:1000', --cap-drop, ALL,
+               --env, NEW_ADMIN_PASSWORD, --volume, "{{ uye_deploy_filebrowser_database_dir }}.new:/database",
+               --entrypoint, sh, "{{ uye_deploy_filebrowser_image }}", -ec,
+               '/init.sh config init >/dev/null; /init.sh users add --perm.admin -- admin "$NEW_ADMIN_PASSWORD" >/dev/null']
+        # The shell in the container expands the variable; Ansible would put the password in argv.
+        expand_argument_vars: false
+      environment:
+        NEW_ADMIN_PASSWORD: "{{ uye_deploy_filebrowser_admin_password }}"
+      changed_when: true
+      no_log: true
+
+    - name: Install the new database
+      ansible.builtin.copy:
+        src: "{{ uye_deploy_filebrowser_database_dir }}.new/filebrowser.db"
+        dest: "{{ uye_deploy_filebrowser_database_dir }}/filebrowser.db"
+        remote_src: true
+        owner: "1000"
+        group: "1000"
+        mode: '0600'
+      when: not ansible_check_mode
+
+    - name: Remove the temporary directory
+      ansible.builtin.file:
+        path: "{{ uye_deploy_filebrowser_database_dir }}.new"
+        state: absent
