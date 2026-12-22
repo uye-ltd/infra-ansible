@@ -286,10 +286,8 @@ uye_deploy_proxy_service_managed_env:
   # The port is bound to loopback, so only infra-edge and proxy-net containers reach it.
   FORWARDED_ALLOW_IPS: "*"
 
-# filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml;
-# the legacy file belongs to the old systemd service.
+# filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml.
 uye_deploy_filebrowser_database_dir: /var/lib/filebrowser/database
-uye_deploy_filebrowser_legacy_database: /var/lib/filebrowser/filebrowser.db
 
 uye_deploy_group_lexikon:
   name: lexikon

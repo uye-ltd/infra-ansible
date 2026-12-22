@@ -1,42 +1,20 @@
 ---
 # Make sure /var/lib/filebrowser/database holds a database before targets.json lists the group: the
 # timer may deploy it at once, and filebrowser without a database creates a new one with a random
-# admin password in its log. The database comes from the old systemd service, or is created.
-# The old database, unit and binary are left untouched for a rollback.
-- name: Look for the filebrowser databases, the old unit and the served directory
+# admin password in its log.
+- name: Look for the filebrowser database and the served directory
   ansible.builtin.stat:
     path: "{{ item }}"
   loop:
     - "{{ uye_deploy_filebrowser_database_dir }}/filebrowser.db"
-    - "{{ uye_deploy_filebrowser_legacy_database }}"
-    - /etc/systemd/system/filebrowser.service
     - /data
   register: uye_deploy_filebrowser_paths
 
-- name: Read the state of the old filebrowser service
-  ansible.builtin.command:
-    argv: [systemctl, is-active, filebrowser.service]
-  register: uye_deploy_filebrowser_legacy_state
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Note what has to be prepared
-  ansible.builtin.set_fact:
-    uye_deploy_filebrowser_ready: "{{ uye_deploy_filebrowser_paths.results[0].stat.exists }}"
-    uye_deploy_filebrowser_legacy: "{{ uye_deploy_filebrowser_paths.results[1].stat.exists }}"
-    uye_deploy_filebrowser_legacy_unit: "{{ uye_deploy_filebrowser_paths.results[2].stat.exists }}"
-
-- name: Require the served directory and no competing service
+- name: Require the served directory
   ansible.builtin.assert:
-    that:
-      - uye_deploy_filebrowser_paths.results[3].stat.isdir | default(false)
-      - not (uye_deploy_filebrowser_ready | bool and uye_deploy_filebrowser_legacy_state.stdout == 'active')
-    fail_msg: >-
-      /data must exist, and filebrowser.service must not run next to an already migrated database.
-      After a rollback, move {{ uye_deploy_filebrowser_database_dir }}/filebrowser.db away first, so
-      that the current database is copied again.
-    success_msg: filebrowser can be prepared
+    that: uye_deploy_filebrowser_paths.results[1].stat.isdir | default(false)
+    fail_msg: /data must exist
+    success_msg: /data exists
 
 - name: Create the filebrowser database directory
   ansible.builtin.file:
@@ -46,34 +24,8 @@
     group: "1000"
     mode: '0700'
 
-- name: Move the database of the old filebrowser service
-  when:
-    - not uye_deploy_filebrowser_ready | bool
-    - uye_deploy_filebrowser_legacy | bool
-  block:
-    # The database must not change while it is copied.
-    - name: Stop and disable the old filebrowser service
-      ansible.builtin.systemd_service:
-        name: filebrowser.service
-        state: stopped
-        enabled: false
-      when: uye_deploy_filebrowser_legacy_unit | bool
-
-    - name: Copy the old filebrowser database
-      ansible.builtin.copy:
-        src: "{{ uye_deploy_filebrowser_legacy_database }}"
-        dest: "{{ uye_deploy_filebrowser_database_dir }}/filebrowser.db"
-        remote_src: true
-        owner: "1000"
-        group: "1000"
-        mode: '0600'
-      # The directory above is only simulated in --check.
-      when: not ansible_check_mode
-
 - name: Create a new filebrowser database
-  when:
-    - not uye_deploy_filebrowser_ready | bool
-    - not uye_deploy_filebrowser_legacy | bool
+  when: not uye_deploy_filebrowser_paths.results[0].stat.exists
   block:
     - name: Require the image and an admin password
       ansible.builtin.assert:
