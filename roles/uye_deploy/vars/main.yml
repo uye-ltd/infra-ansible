@@ -146,6 +146,15 @@ uye_deploy_group_proxy_service:
     - {key: server, repo: ghcr.io/uye-ltd/proxy-service, project: proxy-service, service: proxy-service,
        manifest: proxy-service.yml, health: healthy}
 
+# LAN file browser. It replaced a systemd service; tasks/filebrowser.yml prepares its database.
+uye_deploy_group_filebrowser:
+  name: filebrowser
+  github_repo: uye-ltd/filebrowser-setup
+  workflow: ci.yml
+  images:
+    - {key: filebrowser, repo: ghcr.io/uye-ltd/filebrowser, project: filebrowser, service: filebrowser,
+       manifest: filebrowser.yml, health: healthy}
+
 # Single source of truth for every external Docker volume and network a manifest uses
 # (tests/test_resources.py keeps it equal to the manifests). Names keep what Compose used to
 # create, so existing data is reused. `owner` is the release group name and becomes the
@@ -200,6 +209,7 @@ uye_deploy_networks:
   # proxy-egress carries its proxy checks and the published loopback port.
   - {name: proxy-net, owner: proxy-service, internal: true}
   - {name: proxy-egress, owner: proxy-service, internal: false}
+  - {name: filebrowser-net, owner: filebrowser, internal: false}
   - {name: lexikon-web-net, owner: lexikon, internal: false}
   - {name: shm_default, owner: shm, internal: false, create: false}
   # infra-edge reaches Navidrome through this network's gateway. The subnet must equal
@@ -221,6 +231,7 @@ uye_deploy_resource_owner_enabled:
   infra-portainer: true
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
   proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
+  filebrowser: "{{ uye_deploy_filebrowser_enabled | bool }}"
   lexikon: "{{ uye_deploy_lexikon_enabled | bool }}"
   shm: "{{ uye_deploy_shm_enabled | bool }}"
   navidrome-hub: "{{ uye_deploy_navidrome_enabled | bool }}"
@@ -268,6 +279,11 @@ uye_deploy_proxy_service_managed_env:
   APP_ALLOWED_HOSTS: '["proxy.uye.rocks","proxy-service"]'
   # The port is bound to loopback, so only infra-edge and proxy-net containers reach it.
   FORWARDED_ALLOW_IPS: "*"
+
+# filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml;
+# the legacy file belongs to the old systemd service.
+uye_deploy_filebrowser_database_dir: /var/lib/filebrowser/database
+uye_deploy_filebrowser_legacy_database: /var/lib/filebrowser/filebrowser.db
 
 uye_deploy_group_lexikon:
   name: lexikon

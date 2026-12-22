@@ -68,6 +68,7 @@
          + [uye_deploy_group_edge, uye_deploy_group_portainer]
          + ((uye_deploy_uyepress_enabled | bool) | ternary([uye_deploy_group_uyepress], []))
          + ((uye_deploy_proxy_service_enabled | bool) | ternary([uye_deploy_group_proxy_service], []))
+         + ((uye_deploy_filebrowser_enabled | bool) | ternary([uye_deploy_group_filebrowser], []))
          + ((uye_deploy_lexikon_enabled | bool) | ternary([uye_deploy_group_lexikon], []))
          + ((uye_deploy_shm_enabled | bool) | ternary([uye_deploy_group_shm], []))
          + ((uye_deploy_navidrome_enabled | bool) | ternary([uye_deploy_group_navidrome], [])) }}
@@ -153,6 +154,11 @@
 - name: Install Navidrome inputs when enabled
   ansible.builtin.include_tasks: navidrome.yml
   when: uye_deploy_navidrome_enabled | bool
+
+# Last: the first run stops the old service here, and the executor starts the new one.
+- name: Prepare the filebrowser database when enabled
+  ansible.builtin.include_tasks: filebrowser.yml
+  when: uye_deploy_filebrowser_enabled | bool
 
 - name: Validate installed Compose manifests
   ansible.builtin.command:

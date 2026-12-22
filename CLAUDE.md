@@ -35,8 +35,7 @@ ansible-lint playbooks/<name>.yml
 | `storage.yml` | storage | |
 | `keygen.yml` | _(localhost only)_ | Run once before `wireguard.yml` — generates keypairs, writes `secrets/wireguard.yml` and `secrets/clients/*.conf` |
 | `wireguard.yml` | ufw, wireguard | Requires `secrets/wireguard.yml` (produced by `keygen.yml`) |
-| `filebrowser.yml` | filebrowser | |
-| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,uye_mail,keycloak,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service}_enabled`) |
+| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,uye_mail,keycloak,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service,filebrowser}_enabled`) |
 | `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
 | `keycloak.yml` | uye_deploy | Checks the published images, networks, secrets, tenant provision, signed infra-keycloak release; executor hook `uye-keycloak-sync` applies the realms; then prompts for the first administrator (never pass it with `-e`). Run after `postgres.yml` with the keycloak tenant merged |
 | `uye-mail.yml` | uye_deploy | Checks the published image, networks, volume, Brevo credentials from the control machine's Keychain (item `uye-mail-brevo-smtp`), signed uye-mail release. Run before merging an infra-keycloak release that needs mail |
@@ -46,8 +45,9 @@ ansible-lint playbooks/<name>.yml
 | `rabbitmq.yml` | uye_deploy | Secrets, user snapshots, signed infra-rabbitmq release; executor hook syncs admin and users |
 | `uyepress.yml` | uye_deploy | Volume/networks, `/etc/uye-deploy/secrets/uyepress.env` (tenant DSNs, session secret once, `-e uyepress_admin_password_hash=...`, `-e @file` with `uyepress_app_env`), tenant provision, signed uyepress release. Run after `postgres.yml` with the uyepress tenant merged |
 | `proxy-service.yml` | uye_deploy | Networks, `/etc/uye-deploy/secrets/proxy-service.env` (tenant DSNs, encryption key once), tenant provision, signed proxy-service release. Run after `postgres.yml` with the proxy-service tenant merged |
+| `filebrowser.yml` | uye_deploy | Checks the published image, network, database (first run: moves it from the old systemd service; new server: creates it with `FILEBROWSER_ADMIN_PASSWORD`), signed filebrowser-setup release |
 | `navidrome.yml` | uye_deploy | Network, `/etc/uye-deploy/secrets/navidrome.env` (key copied once from the old checkout), backup directory on `/data`, signed navidrome-hub release. The first run backs up the database and replaces the hand-started containers |
-| `site.yml` | common → users → ufw → git → docker → wireguard → filebrowser → storage | Requires `secrets/wireguard.yml` |
+| `site.yml` | common → users → ufw → git → docker → wireguard → storage | Requires `secrets/wireguard.yml` |
 
 ## Repository layout
 
@@ -62,7 +62,6 @@ roles/
   git/              # Clone/pull repos (public HTTPS + private SSH via GitHub App token)
   edge/             # Certbot DNS credential, certificate and renewal timer
   wireguard/        # WireGuard server: install, sysctl, wg0.conf, UFW rules (51820/udp + 53 from VPN subnet), explicit iptables FORWARD/MASQUERADE, wg-quick service, dnsmasq
-  filebrowser/      # FileBrowser binary, systemd unit, JSON config
   storage/          # Mount block devices via ansible.posix.mount, persist in /etc/fstab
   uye_deploy/       # Signed release executor: /usr/local/libexec/uye-deploy, targets.json allowlist (vars/main.yml catalog), fixed Compose manifests (files/compose, templates/compose), systemd timer, Postgres provision, MongoDB/RabbitMQ user sync and Keycloak realm sync helpers, per-service tasks
 inventory/
@@ -89,7 +88,7 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 - **Executor services** — Postgres, Keycloak, Grafana, MongoDB, RabbitMQ and uyepress session secrets are generated on the server by `uye_deploy` (`openssl rand -hex 32`, once, never overwritten) into root-owned files under `/etc/uye-deploy/secrets/`. They never leave the server and are never shell-sourced. Images receive them only through the executor's process env (`secrets` in `targets.json` → Compose `secrets: environment:`), `env_file`, stdin of `docker exec -i` (user sync helpers), or `docker run --env NAME` with the value only in the client's process environment (`uye-keycloak-sync`). uyepress operator inputs (admin argon2id hash, app tokens) come from extra vars and are written into `uyepress.env` only when given.
 - **uye-mail** — the Brevo SMTP login and key live in the login Keychain of the control machine. `playbooks/uye-mail.yml` reads them with `security`, under `no_log`, into `/etc/uye-deploy/secrets/uye-mail/sasl_passwd`, which is mounted into the relay. Never print them or pass them with `-e`.
 - **Everything else** — secrets are pulled at runtime from the local `.env` file (via `lookup('env', ...)` with a `regex_findall` fallback that reads `.env` directly) or from an external secrets manager. The `.env` file sits in the repo root and is gitignored. Current secrets used this way:
-  - `FILEBROWSER_ADMIN_PASSWORD` — FileBrowser admin password
+  - `FILEBROWSER_ADMIN_PASSWORD` — filebrowser admin password, used only when `filebrowser.yml` creates a new database
   - `ANDROID_SSH_PUBLIC_KEY` — ed25519 public key for Android SSH access (Termius); added to `ssh_public_keys` list for the user in `group_vars/all.yml`
   - `CLOUDFLARE_API_TOKEN` — Cloudflare API token (Zone:DNS:Edit + Zone:Read for `uye.rocks`); used by Certbot for DNS-01. The edge role writes the credential to `/etc/infra-edge/cloudflare.ini`.
 
@@ -101,5 +100,5 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 - **Idempotency:** Every task must be safe to re-run. Avoid `command`/`shell` unless `creates:`, `removes:`, or `changed_when:` is set.
 - **Collections:** Use FQCN for all modules (e.g. `ansible.builtin.apt`, `community.general.ufw`). Required collections are declared in `requirements.yml`.
 - **check_mode:** Tasks that must run even during `--check` (e.g. read-only probes like `which wg`) should set `check_mode: false`. Tasks with side effects (key generation) are intentionally skipped in check mode.
-- **Firewall ownership:** The `ufw` role owns the rules in `ufw_rules`, including SSH and the HTTP and HTTPS ports on `uye-home`. Each service role opens its own ports directly via `community.general.ufw`. The `ufw` role does **not** reset the firewall — re-running `bootstrap.yml` will not close ports opened by WireGuard or FileBrowser. To add ports that the `ufw` role manages, extend `ufw_rules` in `host_vars/<host>.yml`.
+- **Firewall ownership:** The `ufw` role owns the rules in `ufw_rules`, including SSH and the HTTP and HTTPS ports on `uye-home`. Each service role opens its own ports directly via `community.general.ufw`. The `ufw` role does **not** reset the firewall — re-running `bootstrap.yml` will not close ports opened by WireGuard. To add ports that the `ufw` role manages, extend `ufw_rules` in `host_vars/<host>.yml`.
 - **User group membership:** Always use `append: true` on `ansible.builtin.user` tasks that set `groups:`. Without it the module replaces the user's full group list, silently removing memberships added by other roles (e.g. the `docker` group added by the docker role).
