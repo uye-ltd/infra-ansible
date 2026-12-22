@@ -262,6 +262,11 @@ signed digest, and the image revision label must match), deploys changed service
 with `docker compose up -d --no-deps`, waits for health and restores the previous signed
 digest when a check fails. It has no remote command channel; CI never reaches the server.
 
+A playbook that uses the role stops before changing anything if it would drop an installed group
+from `targets.json`, for example when the checkout is behind `origin/main`. To remove a group on
+purpose, set its flag to `false` and add `-e uye_deploy_remove_groups=<group>` (comma-separated).
+Its containers keep running, but are no longer updated.
+
 Release groups, in reconcile order, each enabled by an inventory flag (`host_vars`):
 
 | Group | Flag | Services | Hook after acceptance |
@@ -373,8 +378,8 @@ Order for the first install:
 5. Set `uye_deploy_keycloak_enabled: true` in `host_vars` (done for `uye-home`). On a new host keep
    it `false` until then: enabling the group without its tenant stops every playbook that uses the
    role, and listing it without published images makes every executor cycle fail. Once Keycloak is
-   installed it must be `true`, or any other `uye_deploy` playbook drops the group from
-   `targets.json`; Keycloak keeps running, but is no longer updated.
+   installed it must be `true`, or any other `uye_deploy` playbook stops instead of dropping the group
+   from `targets.json`.
 6. Merge the infra-edge site, then set up the Grafana login below.
 
 Grafana login: the client secret and `auth-net` come from this group, so `uye_deploy_observability_enabled`
@@ -401,10 +406,10 @@ First run of `filebrowser.yml` (`--check --diff` first):
 2. It stops the old `filebrowser.service` and copies its database. The old unit, binary and
    database stay in place.
 3. Set `uye_deploy_filebrowser_enabled: true` in `host_vars`. Until then any other `uye_deploy`
-   playbook drops the group from `targets.json`.
+   playbook stops instead of dropping the group from `targets.json`.
 
 There is no automatic rollback of the first run. To return to the systemd service, set the flag to
-`false`, run `uye-deploy.yml`, then on the server run `docker compose -p filebrowser down` and
+`false`, run `uye-deploy.yml` with `-e uye_deploy_remove_groups=filebrowser`, then on the server run `docker compose -p filebrowser down` and
 `systemctl enable --now filebrowser.service`. Changes made to users and shares after the move are lost.
 
 The executor rolls back images, not data: copy the database before changing the filebrowser version.
@@ -432,7 +437,7 @@ Order for the first install:
 2. `uye-mail.yml` (`--check --diff` first). It also installs Keycloak's new manifest and creates
    `mail-net`. The running Keycloak is not touched.
 3. Set `uye_deploy_uye_mail_enabled: true` in `host_vars`. Until then any other `uye_deploy` playbook
-   drops the group from `targets.json`; the relay keeps running, but is no longer updated.
+   stops instead of dropping the group from `targets.json`.
 4. Merge the infra-keycloak release with the mail settings. The new image makes the executor recreate
    Keycloak with the new manifest, on `mail-net`, and only then the hook applies the realms. If it is
    merged before step 2, Keycloak runs, but no mail leaves it until its next release.

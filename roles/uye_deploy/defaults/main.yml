@@ -20,6 +20,8 @@ uye_deploy_lexikon_enabled: false
 uye_deploy_shm_enabled: false
 uye_deploy_navidrome_enabled: false
 uye_deploy_plex_enabled: false
+# Groups to drop from targets.json on purpose, comma-separated (see tasks/guard.yml).
+uye_deploy_remove_groups: ""
 uye_deploy_lexikon_deepl_api_key: ""
 # Set only by playbooks/uye-mail.yml, from the control machine's Keychain.
 uye_deploy_uye_mail_smtp_login: ""

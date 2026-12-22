@@ -1,4 +1,5 @@
 """Reject privilege and mutable checkout regressions in Ansible-owned Compose specs."""
+import base64
 import importlib.machinery
 import importlib.util
 import json
@@ -503,6 +504,29 @@ class TargetsTemplateTest(unittest.TestCase):
                          ('uyepress', 'uye-ltd/uyepress', 'deploy.yml'))
         self.assertEqual([(i['key'], i['service'], i['project']) for i in group['images']],
                          [('server', 'uyepress-server', 'uyepress'), ('client', 'uyepress-client', 'uyepress')])
+
+    def test_a_run_cannot_silently_drop_an_installed_group(self):
+        names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]
+        # Only the input check and the selection of groups come first: neither touches the server.
+        self.assertEqual(names[:3], ['Require executor inputs', 'Select enabled release groups',
+                                     'Keep the installed release groups'])
+        block = yaml.safe_load((ROLE / 'tasks/guard.yml').read_text())[1]['block']
+        task = next(task for task in block if 'ansible.builtin.set_fact' in task)
+        expression = task['ansible.builtin.set_fact']['uye_deploy_dropped_groups'].strip()[2:-2]
+        env = jinja2.Environment()
+        env.filters.update(b64decode=lambda value: base64.b64decode(value).decode(), from_json=json.loads)
+        env.tests['in'] = lambda value, items: value in items
+
+        def dropped(installed, active, remove=''):
+            content = json.dumps({'groups': [{'name': name} for name in installed]}).encode()
+            return env.compile_expression(expression)(
+                uye_deploy_installed_content={'content': base64.b64encode(content).decode()},
+                uye_deploy_active_groups=[{'name': name} for name in active], uye_deploy_remove_groups=remove)
+
+        self.assertEqual(dropped(['infra-edge', 'shm', 'plex-hub'], ['infra-edge']), ['shm', 'plex-hub'])
+        self.assertEqual(dropped(['infra-edge'], ['infra-edge', 'plex-hub']), [])
+        self.assertEqual(dropped(['infra-edge', 'shm', 'plex-hub'], ['infra-edge'], 'plex-hub'), ['shm'])
+        self.assertEqual(dropped(['infra-edge', 'shm', 'plex-hub'], ['infra-edge'], 'shm,plex-hub'), [])
 
     def test_disabled_groups_are_absent_and_vault_is_gone(self):
         targets = self.groups()

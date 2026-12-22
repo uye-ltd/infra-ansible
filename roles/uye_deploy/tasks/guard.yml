@@ -1,0 +1,48 @@
+---
+# A playbook run from an outdated checkout does not know the newer release groups and would drop
+# them from targets.json: their containers keep running, but are no longer updated. Runs before the
+# role changes anything on the server.
+- name: Look for installed release groups
+  ansible.builtin.stat:
+    path: /etc/uye-deploy/targets.json
+  register: uye_deploy_installed_targets
+
+- name: Compare installed release groups with this run
+  when: uye_deploy_installed_targets.stat.exists
+  block:
+    - name: Read installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: uye_deploy_installed_content
+
+    - name: Find release groups that this run would drop
+      ansible.builtin.set_fact:
+        uye_deploy_dropped_groups: >-
+          {{ (uye_deploy_installed_content.content | b64decode | from_json).groups | map(attribute='name')
+             | reject('in', uye_deploy_active_groups | map(attribute='name') | list)
+             | reject('in', uye_deploy_remove_groups.split(',')) | list }}
+
+    - name: Stop when a release group would be dropped
+      when: uye_deploy_dropped_groups | length > 0
+      block:
+        - name: Check that the executor timer is enabled
+          ansible.builtin.command:
+            argv: [systemctl, is-enabled, --quiet, uye-deploy.timer]
+          register: uye_deploy_timer_unit
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        # Some playbooks stop the timer before this role; every other group still needs it.
+        - name: Start the executor timer again
+          ansible.builtin.systemd_service:
+            name: uye-deploy.timer
+            state: started
+          when: uye_deploy_timer_unit.rc == 0
+
+        - name: Refuse to drop installed release groups
+          ansible.builtin.fail:
+            msg: >-
+              This run would drop {{ uye_deploy_dropped_groups | join(', ') }} from targets.json.
+              Update this checkout to origin/main and check the uye_deploy_*_enabled flags in host_vars.
+              To remove a group on purpose, add -e uye_deploy_remove_groups={{ uye_deploy_dropped_groups | join(',') }}

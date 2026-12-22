@@ -95,6 +95,7 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 
 ## Conventions
 
+- **Release groups:** run `uye_deploy` playbooks from an up-to-date `main`. `tasks/guard.yml` stops a run that would drop an installed group from `targets.json`; to remove one on purpose, add `-e uye_deploy_remove_groups=<group>`.
 - **Tags:** Every role is tagged with its own name (e.g. `tags: docker`); within a role, group related tasks under sub-tags (e.g. `tags: docker,install`). This allows targeted runs.
 - **Handlers:** Service restarts and reloads go in `handlers/main.yml` and are triggered with `notify:`. Never call the `service` module directly in tasks for restarts. Note: the `wireguard` role handler uses `state: restarted` (not `wg syncconf`) so that PostUp iptables rules are re-applied on every config change.
 - **Defaults vs vars:** Put all tuneable knobs in `defaults/main.yml` (lowest precedence, safe to override). Put role-internal constants that should never be overridden in `vars/main.yml`.
