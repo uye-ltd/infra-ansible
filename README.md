@@ -290,9 +290,9 @@ asserted, not created. Postgres resources are created by `postgres.yml` after th
 verifies. Telemetry manifests are rendered from templates with the host's
 `docker` and `systemd-journal` GIDs.
 
-**First install order:** `uye-deploy.yml`, then `postgres.yml`, `observability.yml`,
-`telemetry.yml` (needs observability's ingest network), `keycloak.yml` (needs its tenant and
-`telemetry-net`; see below), `mongodb.yml`, `rabbitmq.yml`,
+**First install order:** `uye-deploy.yml`, then `postgres.yml`, `keycloak.yml` (needs its tenant and
+the telemetry group enabled; see below), `observability.yml` (Grafana needs Keycloak's network and
+client secret), `telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
 `uyepress.yml` (needs the uyepress Postgres tenant). Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
@@ -308,7 +308,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
 | `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET` |
-| `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and of Grafana's own setting |
+| `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
 | `mongodb-users.env` | `MONGO_USER_<NAME>` per `infra-mongodb/mongodb/users/<name>.json` |
 | `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
@@ -364,7 +364,14 @@ Order for the first install:
    role, and listing it without published images makes every executor cycle fail. Once Keycloak is
    installed it must be `true`, or any other `uye_deploy` playbook drops the group from
    `targets.json`; Keycloak keeps running, but is no longer updated.
-6. Merge the infra-edge site last.
+6. Merge the infra-edge site, then set up the Grafana login below.
+
+Grafana login: the client secret and `auth-net` come from this group, so `uye_deploy_observability_enabled`
+requires `uye_deploy_keycloak_enabled`. The executor recreates a service only when its image changes.
+Therefore run `observability.yml` first, which installs the manifest without touching the running
+Grafana, and only then merge the infra-observability image that turns the login on. After
+replacing the secret file, run `keycloak.yml` (it updates the realm); Grafana reads the new value
+only when it is recreated, and until then only the local admin can log in.
 
 `-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
 restoring the database. Do not change `UYE_CONFIG_CLIENT_SECRET` by itself; follow "Recovery" in

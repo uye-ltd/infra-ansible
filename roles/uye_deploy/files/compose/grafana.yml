@@ -17,6 +17,8 @@ services:
       GF_SERVER_ROOT_URL: https://grafana.uye.rocks/
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       GF_SECURITY_SECRET_KEY__FILE: /run/secrets/grafana_secret_key
+      # The rest of the Keycloak login is in the image's grafana.ini.
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET__FILE: /run/secrets/grafana_oauth_client_secret
     ports: ["127.0.0.1:3000:3000"]
     volumes: [grafana-data:/var/lib/grafana]
     tmpfs: ["/tmp:size=64m"]
@@ -31,13 +33,18 @@ services:
         uid: "472"
         gid: "0"
         mode: "0400"
+      - source: grafana_oauth_client_secret
+        target: grafana_oauth_client_secret
+        uid: "472"
+        gid: "0"
+        mode: "0400"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 60s
-    networks: [observability]
+    networks: [observability, auth]
 # The executor passes these from /etc/uye-deploy/secrets/grafana-* through its own process
 # environment (targets.json "secrets"); they never appear in the container environment.
 secrets:
@@ -45,6 +52,8 @@ secrets:
     environment: GRAFANA_ADMIN_PASSWORD
   grafana_secret_key:
     environment: GRAFANA_SECRET_KEY
+  grafana_oauth_client_secret:
+    environment: GRAFANA_OAUTH_CLIENT_SECRET
 volumes:
   grafana-data:
     external: true
@@ -53,3 +62,7 @@ networks:
   observability:
     external: true
     name: observability-net
+  # Token, userinfo and JWKS requests to http://keycloak:8080. Owned by infra-keycloak.
+  auth:
+    external: true
+    name: auth-net

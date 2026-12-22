@@ -1,4 +1,13 @@
 ---
+# Grafana joins auth-net and reads the OAuth client secret; both exist only with infra-keycloak.
+# The group itself does not need a running Keycloak: the local admin always works.
+- name: Require the Keycloak release group for the Grafana login
+  ansible.builtin.assert:
+    that: uye_deploy_keycloak_enabled | bool
+    fail_msg: >-
+      Grafana needs auth-net and /etc/uye-deploy/secrets/grafana-oauth-client-secret. Install Keycloak
+      with playbooks/keycloak.yml and set uye_deploy_keycloak_enabled in host_vars.
+
 - name: Seed Grafana secrets once
   ansible.builtin.include_tasks: seed-file.yml
   loop:
