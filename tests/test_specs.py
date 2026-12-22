@@ -174,6 +174,9 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertTrue(service['read_only'])
         self.assertEqual(service['cap_drop'], ['ALL'])
         self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+        # Navidrome backups are in the served directory and readable by uid 1000.
+        self.assertIn('/data/.navidrome-backups', ALLOWED_BINDS['navidrome.yml'])
+        self.assertIn('/srv/.navidrome-backups', [mount.split(':')[0] for mount in service['tmpfs']])
         self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
                          [('127.0.0.1', '3001', 8080)])
         for mount in service['volumes']:

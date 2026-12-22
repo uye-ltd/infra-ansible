@@ -6,7 +6,10 @@ services:
     # directory and its own database. The config and the health check are in the image.
     user: "1000:1000"
     read_only: true
-    tmpfs: ["/tmp:size=64m"]
+    tmpfs:
+      - /tmp:size=64m
+      # An empty directory over the Navidrome database backups (they contain accounts) in /data.
+      - /srv/.navidrome-backups:ro,size=4k,mode=0555
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 512m
