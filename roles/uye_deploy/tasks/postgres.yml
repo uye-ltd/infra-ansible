@@ -204,8 +204,17 @@
     mode: '0644'
   when: uye_deploy_pgbouncer_group.gid is defined
 
+# The credentials above may name a tenant declared in this run. The check below logs in as every
+# tenant, so provision it first, the way the executor does on every cycle.
+- name: Provision declared tenants before checking PgBouncer
+  ansible.builtin.command:
+    argv: [flock, -w, '600', /var/lib/uye-deploy/lock,
+           /usr/sbin/runuser, -u, uye-postgres-provision, --, /usr/local/libexec/uye-postgres-provision]
+  changed_when: false
+  when: not ansible_check_mode and uye_deploy_postgres_pgbouncer_runtime_enabled | bool
+
 - name: Check PgBouncer before applying pooled application DSNs
   ansible.builtin.command:
-    argv: [docker, exec, infra-postgres-pgbouncer-1, /usr/local/bin/check-tenants]
+    argv: [docker, exec, infra-postgres-pgbouncer-1, /usr/local/bin/check-tenants, --reload]
   changed_when: false
   when: not ansible_check_mode and uye_deploy_postgres_pgbouncer_runtime_enabled | bool
