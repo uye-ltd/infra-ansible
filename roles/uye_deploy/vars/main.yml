@@ -33,6 +33,15 @@ uye_deploy_group_postgres:
       template: true
       health: healthy
 
+# Outbound mail through Brevo. It precedes its client, Keycloak.
+uye_deploy_group_uye_mail:
+  name: uye-mail
+  github_repo: uye-ltd/uye-mail
+  workflow: ci.yml
+  images:
+    - {key: relay, repo: ghcr.io/uye-ltd/uye-mail-relay, project: uye-mail, service: uye-mail,
+       manifest: uye-mail.yml, health: healthy}
+
 # Single sign-on. It follows infra-postgres (tenant) and precedes its clients, Grafana first.
 # keycloak-config is a one-shot job without a service: the executor verifies and pulls it with the
 # release, and uye-keycloak-sync runs the accepted digest.
@@ -162,6 +171,7 @@ uye_deploy_volumes:
   - {name: infra-edge_certbot_certs, owner: infra-edge, create: false}
   - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
   - {name: uyepress_data, owner: uyepress}
+  - {name: uye-mail_spool, owner: uye-mail}
 
 uye_deploy_networks:
   - {name: postgres-net, owner: infra-postgres, internal: false}
@@ -169,6 +179,11 @@ uye_deploy_networks:
   # which has no egress; keycloak-egress carries the published loopback port and outbound calls.
   - {name: auth-net, owner: infra-keycloak, internal: true}
   - {name: keycloak-egress, owner: infra-keycloak, internal: false}
+  # Mail clients reach uye-mail:25 here. Keycloak's manifest needs the network, so Keycloak's group
+  # owns it: it exists wherever that manifest is installed, also before uye-mail. The relay listens
+  # on and trusts exactly this subnet (RELAY_SUBNET in uye-mail.yml).
+  - {name: mail-net, owner: infra-keycloak, subnet: 172.22.2.0/24, internal: true}
+  - {name: mail-egress, owner: uye-mail, internal: false}
   - {name: observability-net, owner: infra-observability, subnet: 172.22.0.0/26, internal: false}
   - {name: observability-ingest, owner: infra-observability, subnet: 172.22.0.64/26, internal: true}
   - {name: telemetry-net, owner: infra-telemetry, subnet: 172.22.1.0/24, internal: true}
@@ -194,6 +209,7 @@ uye_deploy_networks:
 uye_deploy_resource_owner_enabled:
   infra-postgres: "{{ uye_deploy_postgres_enabled | bool }}"
   infra-keycloak: "{{ uye_deploy_keycloak_enabled | bool }}"
+  uye-mail: "{{ uye_deploy_uye_mail_enabled | bool }}"
   infra-observability: "{{ uye_deploy_observability_enabled | bool }}"
   infra-telemetry: "{{ uye_deploy_telemetry_enabled | bool }}"
   infra-mongodb: "{{ uye_deploy_mongodb_enabled | bool }}"
@@ -231,6 +247,9 @@ uye_deploy_uyepress_reserved_keys:
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env
 uye_deploy_keycloak_config_env_path: /etc/uye-deploy/secrets/keycloak-config.env
 uye_deploy_keycloak_grafana_secret_path: /etc/uye-deploy/secrets/grafana-oauth-client-secret
+
+# Brevo login and key (tasks/uye-mail.yml), mounted into the relay.
+uye_deploy_uye_mail_credentials_path: /etc/uye-deploy/secrets/uye-mail/sasl_passwd
 
 # proxy-service environment (tasks/proxy-service.yml). Managed values are rewritten every run;
 # APP_ENCRYPTION_KEY is seeded once beside them.

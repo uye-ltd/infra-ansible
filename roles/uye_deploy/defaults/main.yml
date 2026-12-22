@@ -4,6 +4,7 @@ uye_deploy_postgres_enabled: false
 uye_deploy_postgres_pgbouncer_runtime_enabled: false
 uye_deploy_postgres_runtime_endpoint: "{{ (uye_deploy_postgres_pgbouncer_runtime_enabled | bool) | ternary('pgbouncer:6432', 'postgres:5432') }}"
 uye_deploy_keycloak_enabled: false
+uye_deploy_uye_mail_enabled: false
 uye_deploy_observability_enabled: false
 uye_deploy_telemetry_enabled: false
 uye_deploy_mongodb_enabled: false
@@ -14,4 +15,7 @@ uye_deploy_timer_enabled: false
 uye_deploy_lexikon_enabled: false
 uye_deploy_shm_enabled: false
 uye_deploy_lexikon_deepl_api_key: ""
+# Set only by playbooks/uye-mail.yml, from the control machine's Keychain.
+uye_deploy_uye_mail_smtp_login: ""
+uye_deploy_uye_mail_smtp_key: ""
 uye_deploy_lexikon_wiktionary_user_agent: ""

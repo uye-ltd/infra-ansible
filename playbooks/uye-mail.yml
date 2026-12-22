@@ -1,0 +1,85 @@
+---
+# Install or update the outbound mail relay: networks, queue volume, the Brevo credentials and the
+# signed release. Requires Keycloak and telemetry. Safe to rerun.
+#
+# The Brevo SMTP login and key come from the login Keychain of the control machine: the account and
+# the password of the item `uye-mail-brevo-smtp`. macOS may ask for permission. Without access to
+# the item the installed credentials stay. Never pass them with -e.
+#
+# Afterwards set uye_deploy_uye_mail_enabled: true in host_vars. Only then merge the infra-keycloak
+# release that turns mail on; see the README, "uye-mail".
+- name: Install trusted uye-mail release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_uye_mail_enabled: true
+    uye_mail_keychain_item: uye-mail-brevo-smtp
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without a published image makes
+    # every executor cycle report an error.
+    - name: Look for the published signed image
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               https://github.com/uye-ltd/uye-mail/.github/workflows/ci.yml@refs/heads/main,
+               "ghcr.io/uye-ltd/uye-mail-relay:latest"]
+      environment:
+        HOME: /var/lib/uye-deploy
+      register: uye_mail_image
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed image
+      ansible.builtin.assert:
+        that: uye_mail_image.rc == 0
+        fail_msg: >-
+          ghcr.io/uye-ltd/uye-mail-relay must be published by uye-mail main, signed and public.
+          Merge it, wait for CI and make the package public first.
+        success_msg: the image is published and signed
+
+    # The first call prints the item's attributes without the key, the second prints only the key.
+    - name: Read the Brevo SMTP login and key from the Keychain
+      ansible.builtin.command:
+        argv: "{{ ['security', 'find-generic-password', '-s', uye_mail_keychain_item] + item }}"
+      loop: [[], ['-w']]
+      delegate_to: localhost
+      become: false
+      register: uye_mail_keychain
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Use the Keychain values when both are readable
+      ansible.builtin.set_fact:
+        uye_deploy_uye_mail_smtp_login: >-
+          {{ uye_mail_keychain.results[0].stdout | regex_findall('(?m)^\s*"acct"<blob>="([^"]*)"$') | first | default('') }}
+        uye_deploy_uye_mail_smtp_key: "{{ uye_mail_keychain.results[1].stdout }}"
+      when: uye_mail_keychain.results | map(attribute='rc') | list == [0, 0]
+      no_log: true
+
+    - name: Report where the credentials come from
+      ansible.builtin.debug:
+        msg: >-
+          {{ (uye_mail_keychain.results | map(attribute='rc') | list == [0, 0])
+             | ternary('Brevo credentials read from the Keychain',
+                       'No access to the Keychain item; the installed credentials are kept') }}
+  roles:
+    - uye_deploy
+  tasks:
+    # A first --check does not write targets.json, so the executor does not know the group yet.
+    - name: Read the installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: uye_mail_targets
+
+    - name: Apply the signed uye-mail release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: uye-mail
+      when: >-
+        not ansible_check_mode or
+        'uye-mail' in (uye_mail_targets.content | b64decode | from_json).groups | map(attribute='name')

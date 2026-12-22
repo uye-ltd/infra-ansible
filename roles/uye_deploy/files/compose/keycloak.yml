@@ -32,7 +32,7 @@ services:
       uye.telemetry.scrape: "true"
       uye.telemetry.port: "9000"
       uye.telemetry.job: keycloak
-    networks: [auth, postgres, egress, telemetry]
+    networks: [auth, postgres, egress, telemetry, mail]
 networks:
   # Token, JWKS and Admin API for clients at http://keycloak:8080.
   auth:
@@ -44,6 +44,10 @@ networks:
   egress:
     external: true
     name: keycloak-egress
+  # Outgoing mail to uye-mail:25.
+  mail:
+    external: true
+    name: mail-net
   # Metrics on 9000. alloy-node finds this network only with match_first_network = false.
   telemetry:
     external: true
