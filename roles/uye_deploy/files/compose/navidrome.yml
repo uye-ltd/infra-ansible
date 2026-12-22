@@ -5,6 +5,11 @@ services:
     user: "1000:1000"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    # Includes ffmpeg, which runs in this container.
+    mem_limit: 2g
+    pids_limit: 512
     # ND_PASSWORDENCRYPTIONKEY only; all other settings are in the image.
     env_file: /etc/uye-deploy/secrets/navidrome.env
     logging:
@@ -17,9 +22,16 @@ services:
         source: /home/rwrotson/navidrome-hub/data
         target: /data
         bind: {create_host_path: false}
+      # Only the music folders: the disk also holds the Filebrowser database and the backups below.
+      # A new top-level folder needs a mount here.
       - type: bind
-        source: /data
-        target: /music
+        source: /data/russian_ark
+        target: /music/russian_ark
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /data/terra_incognita
+        target: /music/terra_incognita
         read_only: true
         bind: {create_host_path: false}
       - type: bind

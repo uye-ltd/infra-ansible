@@ -59,7 +59,8 @@ ALLOWED_BINDS = {
     'docker-proxy.yml': {'/var/run/docker.sock'},
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
     'shm-api.yml': {'/home/rwrotson/shm/config', '/home/rwrotson/shm/data/shm', '/home/rwrotson/shm/data/shm-demo'},
-    'navidrome.yml': {'/home/rwrotson/navidrome-hub/data', '/data', '/data/.navidrome-backups'},
+    'navidrome.yml': {'/home/rwrotson/navidrome-hub/data', '/data/russian_ark', '/data/terra_incognita',
+                      '/data/.navidrome-backups'},
 }
 WRITABLE_BINDS = {
     'shm-api.yml': {'/app/data/shm', '/app/data/shm-demo'},
@@ -356,6 +357,8 @@ class TrustedSpecsTest(unittest.TestCase):
         service = compose_config('navidrome-hub', self.manifest('navidrome.yml'))['services']['navidrome']
         # Root would leave files in the data directory that a later non-root start cannot write.
         self.assertEqual(service['user'], '1000:1000')
+        self.assertTrue(service['read_only'])
+        self.assertEqual(service['cap_drop'], ['ALL'])
         # A typo in a path must fail, not start Navidrome with an empty database.
         self.assertTrue(all(not mount['bind']['create_host_path'] for mount in service['volumes']))
         sources = {mount['target']: mount['source'] for mount in service['volumes']}
