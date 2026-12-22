@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -28,6 +29,7 @@ EXPECTED = {
     'postgres.yml': ('postgres', 'infra-postgres'),
     'postgres-backup.yml': ('postgres-backup', 'infra-postgres'),
     'pgbouncer.yml': ('pgbouncer', 'infra-postgres'),
+    'uye-mail.yml': ('uye-mail', 'uye-mail'),
     'keycloak.yml': ('keycloak', 'infra-keycloak'),
     'prometheus.yml': ('prometheus', 'infra-observability'),
     'loki.yml': ('loki', 'infra-observability'),
@@ -51,12 +53,14 @@ TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy
 # Host access is limited to the required mounts for each service.
 ALLOWED_BINDS = {
     'pgbouncer.yml': {'/etc/uye-deploy/secrets/pgbouncer'},
+    'uye-mail.yml': {'/etc/uye-deploy/secrets/uye-mail'},
     'docker-proxy.yml': {'/var/run/docker.sock'},
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
     'shm-api.yml': {'/home/rwrotson/shm/config', '/home/rwrotson/shm/data/shm', '/home/rwrotson/shm/data/shm-demo'},
 }
 NETWORK_MODE = {'edge.yml': 'host', 'alloy-node.yml': 'host', 'docker-proxy.yml': 'none'}
 CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
+           'uye-mail.yml': {'DAC_OVERRIDE', 'SETUID', 'SETGID'},
            'uyepress-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
 PID_HOST = {'alloy-node.yml'}
 GIDS = {'uye_deploy_docker_gid': '988', 'uye_deploy_journal_gid': '101'}
@@ -271,11 +275,40 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertEqual(environment['KC_DB_USERNAME'], 'keycloak_owner')
         self.assertFalse([name for name in environment if name.endswith(('PASSWORD', 'SECRET'))])
         networks = {config['networks'][n]['name'] for n in service['networks']}
-        self.assertEqual(networks, {'auth-net', 'postgres-net', 'keycloak-egress', 'telemetry-net'})
+        self.assertEqual(networks, {'auth-net', 'postgres-net', 'keycloak-egress', 'telemetry-net', 'mail-net'})
         self.assertTrue(internal['auth-net'])
         self.assertFalse(internal['keycloak-egress'])
         self.assertEqual(service['labels']['uye.telemetry.port'], '9000')
         self.assertIn('9000', service['expose'])
+
+    def test_uye_mail_follows_its_runtime_contract(self):
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        declared = {r['name']: r for r in catalog['uye_deploy_networks']}
+        config = compose_config('uye-mail', COMPOSE / 'uye-mail.yml')
+        service = config['services']['uye-mail']
+        self.assertNotIn('ports', service)
+        self.assertNotIn('healthcheck', service)  # the image has it
+        self.assertTrue(service['read_only'])
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+        self.assertEqual({config['networks'][n]['name'] for n in service['networks']},
+                         {'mail-net', 'mail-egress', 'telemetry-net'})
+        # The relay trusts this subnet, so it must be the one of mail-net, which has no way out.
+        self.assertEqual(service['environment'], {'RELAY_SUBNET': declared['mail-net']['subnet']})
+        self.assertTrue(declared['mail-net']['internal'])
+        self.assertFalse(declared['mail-egress']['internal'])
+        mount = next(m for m in service['volumes'] if m['type'] == 'bind')
+        self.assertFalse(mount['bind']['create_host_path'])
+        self.assertEqual(mount['source'], str(Path(catalog['uye_deploy_uye_mail_credentials_path']).parent))
+
+    def test_mail_net_exists_wherever_the_keycloak_manifest_is_installed(self):
+        """Keycloak could not be recreated if its manifest named a network that nobody created."""
+        catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+        owners = {r['name']: r['owner'] for r in catalog['uye_deploy_networks']}
+        always = {'infra-keycloak', 'infra-postgres', 'infra-telemetry'}  # required by tasks/keycloak.yml
+        config = compose_config('infra-keycloak', COMPOSE / 'keycloak.yml')
+        for network in config['networks'].values():
+            self.assertIn(owners[network['name']], always, network['name'])
 
     def test_only_images_with_a_service_get_a_manifest(self):
         tasks = {task['name']: task for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())}
@@ -312,10 +345,25 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertLessEqual({'UYEPRESS_AUTH__SESSION_SECRET', 'UYEPRESS_AUTH__ADMIN_PASSWORD_HASH'}, reserved)
 
 
+class MailCredentialsTest(unittest.TestCase):
+    def test_every_task_that_handles_the_credentials_hides_them(self):
+        play = yaml.safe_load((ROLE.parents[1] / 'playbooks/uye-mail.yml').read_text())[0]
+        tasks = play['pre_tasks'] + yaml.safe_load((ROLE / 'tasks/uye-mail.yml').read_text())
+        handling = [task for task in tasks if re.search(r'smtp_(login|key)|\.stdout|find-generic-password', json.dumps(task))]
+        self.assertEqual(len(handling), 4)
+        for task in handling:
+            self.assertIs(task.get('no_log'), True, task['name'])
+
+    def test_no_playbook_or_inventory_sets_the_credentials(self):
+        for path in [*(ROLE.parents[1] / 'inventory').rglob('*.yml'), *(ROLE.parents[1] / 'playbooks').glob('*.yml')]:
+            if path.name != 'uye-mail.yml':
+                self.assertNotRegex(path.read_text(), r'uye_mail_smtp_(login|key)')
+
+
 class TargetsTemplateTest(unittest.TestCase):
     def groups(self, **flags):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
-        order = ['postgres', 'keycloak', 'observability', 'telemetry', 'mongodb', 'rabbitmq']
+        order = ['postgres', 'uye_mail', 'keycloak', 'observability', 'telemetry', 'mongodb', 'rabbitmq']
         active = [catalog[f'uye_deploy_group_{name}'] for name in order if flags.get(name)]
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
@@ -326,13 +374,13 @@ class TargetsTemplateTest(unittest.TestCase):
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
-        targets = self.groups(postgres=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
+        targets = self.groups(postgres=True, uye_mail=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
                               uyepress=True, proxy_service=True, lexikon=True, shm=True)
         self.assertEqual([group['name'] for group in targets['groups']],
-                         ['infra-postgres', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
+                         ['infra-postgres', 'uye-mail', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
                           'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service', 'lexikon', 'shm'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 12)
+            self.assertEqual(len(executor.allowlist()), 13)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

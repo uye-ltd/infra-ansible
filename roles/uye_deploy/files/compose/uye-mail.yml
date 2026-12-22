@@ -1,0 +1,55 @@
+services:
+  uye-mail:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uye-mail relay/README.md. The image has the health check.
+    environment:
+      # Subnet of mail-net in vars/main.yml. The relay listens there only and trusts only it.
+      RELAY_SUBNET: 172.22.2.0/24
+    cap_drop: [ALL]
+    # Postfix starts as root and gives each worker an unprivileged user; root needs DAC_OVERRIDE
+    # for the workers' queue directories.
+    cap_add: [DAC_OVERRIDE, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/run:size=16m,mode=0755"]
+    volumes:
+      # Queue and daily count.
+      - spool:/var/lib/uye-mail
+      # sasl_passwd with the Brevo login and key, written by tasks/uye-mail.yml. A directory, so a
+      # replaced file is visible.
+      - type: bind
+        source: /etc/uye-deploy/secrets/uye-mail
+        target: /run/uye-mail
+        read_only: true
+        bind:
+          create_host_path: false
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # No published ports: clients use uye-mail:25 on mail-net.
+    expose: ["9154"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "9154"
+      uye.telemetry.job: uye-mail
+    networks: [mail, egress, telemetry]
+volumes:
+  spool:
+    external: true
+    name: uye-mail_spool
+networks:
+  mail:
+    external: true
+    name: mail-net
+  # Outbound to Brevo.
+  egress:
+    external: true
+    name: mail-egress
+  telemetry:
+    external: true
+    name: telemetry-net

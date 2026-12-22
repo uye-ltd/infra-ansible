@@ -36,9 +36,10 @@ ansible-lint playbooks/<name>.yml
 | `keygen.yml` | _(localhost only)_ | Run once before `wireguard.yml` — generates keypairs, writes `secrets/wireguard.yml` and `secrets/clients/*.conf` |
 | `wireguard.yml` | ufw, wireguard | Requires `secrets/wireguard.yml` (produced by `keygen.yml`) |
 | `filebrowser.yml` | filebrowser | |
-| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,keycloak,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service}_enabled`) |
+| `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,uye_mail,keycloak,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service}_enabled`) |
 | `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
 | `keycloak.yml` | uye_deploy | Checks the published images, networks, secrets, tenant provision, signed infra-keycloak release; executor hook `uye-keycloak-sync` applies the realms; then prompts for the first administrator (never pass it with `-e`). Run after `postgres.yml` with the keycloak tenant merged |
+| `uye-mail.yml` | uye_deploy | Checks the published image, networks, volume, Brevo credentials from the control machine's Keychain (item `uye-mail-brevo-smtp`), signed uye-mail release. Run before merging an infra-keycloak release that needs mail |
 | `observability.yml` | uye_deploy | Declared volumes/networks (`uye_deploy_volumes`/`_networks`), Grafana secrets, signed infra-observability release |
 | `telemetry.yml` | uye_deploy | Volumes/network, GID-rendered manifests, signed infra-telemetry release (after observability) |
 | `mongodb.yml` | uye_deploy | Secrets, user snapshots, mongo-backup release, mongod start (`-e mongodb_upgrade=true` to upgrade), keyfile, `rs.initiate`, user sync |
@@ -81,10 +82,11 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 
 **Multi-OS support:** Tasks that install packages must branch on `ansible_os_family` (Debian vs RedHat) or use `ansible_pkg_mgr`. Use `include_tasks` with `when:` rather than inline conditionals on every package task.
 
-**Secrets:** Two patterns are used depending on the role:
+**Secrets:** Several patterns are used depending on the role:
 
 - **WireGuard** — keys live in `secrets/wireguard.yml`, generated once by `playbooks/keygen.yml` and loaded into the role via `ansible.builtin.include_vars`. Never commit this file. Back it up externally.
 - **Executor services** — Postgres, Keycloak, Grafana, MongoDB, RabbitMQ and uyepress session secrets are generated on the server by `uye_deploy` (`openssl rand -hex 32`, once, never overwritten) into root-owned files under `/etc/uye-deploy/secrets/`. They never leave the server and are never shell-sourced. Images receive them only through the executor's process env (`secrets` in `targets.json` → Compose `secrets: environment:`), `env_file`, stdin of `docker exec -i` (user sync helpers), or `docker run --env NAME` with the value only in the client's process environment (`uye-keycloak-sync`). uyepress operator inputs (admin argon2id hash, app tokens) come from extra vars and are written into `uyepress.env` only when given.
+- **uye-mail** — the Brevo SMTP login and key live in the login Keychain of the control machine. `playbooks/uye-mail.yml` reads them with `security`, under `no_log`, into `/etc/uye-deploy/secrets/uye-mail/sasl_passwd`, which is mounted into the relay. Never print them or pass them with `-e`.
 - **Everything else** — secrets are pulled at runtime from the local `.env` file (via `lookup('env', ...)` with a `regex_findall` fallback that reads `.env` directly) or from an external secrets manager. The `.env` file sits in the repo root and is gitignored. Current secrets used this way:
   - `FILEBROWSER_ADMIN_PASSWORD` — FileBrowser admin password
   - `ANDROID_SSH_PUBLIC_KEY` — ed25519 public key for Android SSH access (Termius); added to `ssh_public_keys` list for the user in `group_vars/all.yml`

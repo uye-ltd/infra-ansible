@@ -1,0 +1,92 @@
+---
+# /etc/uye-deploy/secrets/uye-mail/sasl_passwd (root, 0600): one Postfix lookup line with the Brevo
+# SMTP login and key, mounted read-only into the relay. playbooks/uye-mail.yml reads both from the
+# Keychain of the control machine. Every other run has no values and keeps the installed file.
+- name: Require uye-mail dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_keycloak_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+    fail_msg: uye-mail requires the Keycloak (it owns mail-net) and telemetry release groups.
+
+- name: Create the uye-mail credential directory
+  ansible.builtin.file:
+    path: "{{ uye_deploy_uye_mail_credentials_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Record the uye-mail credential checksum before changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uye_mail_credentials_path }}"
+  register: uye_deploy_uye_mail_credentials_before
+
+- name: Check the format of the supplied Brevo credentials
+  ansible.builtin.set_fact:
+    uye_deploy_uye_mail_supplied: >-
+      {{ uye_deploy_uye_mail_smtp_login | length > 0 or uye_deploy_uye_mail_smtp_key | length > 0 }}
+    uye_deploy_uye_mail_valid: >-
+      {{ uye_deploy_uye_mail_smtp_login is match('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$')
+         and uye_deploy_uye_mail_smtp_key is match('^[A-Za-z0-9_-]{16,}$') }}
+  no_log: true
+
+- name: Require both Brevo credentials in the expected format
+  ansible.builtin.assert:
+    that: uye_deploy_uye_mail_valid | bool
+    fail_msg: The Brevo SMTP login must be an address and the key at least 16 letters, digits, "-" or "_".
+    success_msg: Brevo credentials have the expected format
+  when: uye_deploy_uye_mail_supplied | bool
+
+# With pipelining the module arguments travel over SSH stdin and are not written to a temporary file.
+- name: Store the Brevo credentials when supplied
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uye_mail_credentials_path }}"
+    regexp: '^\[smtp-relay\.brevo\.com\]:587\s'
+    line: "[smtp-relay.brevo.com]:587 {{ uye_deploy_uye_mail_smtp_login }}:{{ uye_deploy_uye_mail_smtp_key }}"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  vars:
+    ansible_pipelining: true
+  when: uye_deploy_uye_mail_supplied | bool
+  diff: false
+  no_log: true
+
+- name: Record the uye-mail credential checksum after changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uye_mail_credentials_path }}"
+  register: uye_deploy_uye_mail_credentials_after
+
+- name: Require installed Brevo credentials
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_uye_mail_credentials_after.stat.exists
+      - uye_deploy_uye_mail_credentials_after.stat.size > 0
+    fail_msg: >-
+      {{ uye_deploy_uye_mail_credentials_path }} is missing: run playbooks/uye-mail.yml on the machine
+      whose login Keychain holds uye-mail-brevo-smtp, and allow access to it.
+    success_msg: Brevo credentials are installed
+  when: not ansible_check_mode
+
+- name: Check for the executor's rendered uye-mail manifest
+  ansible.builtin.stat:
+    path: /var/lib/uye-deploy/rendered/uye-mail-uye-mail.yml
+  register: uye_deploy_uye_mail_rendered
+
+# Compose does not see a change inside a mounted file, hence --force-recreate. The queue is on a
+# volume and survives.
+- name: Recreate the deployed uye-mail with the changed credentials
+  ansible.builtin.command:
+    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+           docker, compose, --project-name, uye-mail, --project-directory, /etc/uye-deploy/compose,
+           -f, /var/lib/uye-deploy/rendered/uye-mail-uye-mail.yml,
+           up, -d, --no-deps, --no-build, --pull, never, --force-recreate, --wait, --wait-timeout, '180', uye-mail]
+  when:
+    - not ansible_check_mode
+    - uye_deploy_uye_mail_rendered.stat.exists
+    - >-
+      uye_deploy_uye_mail_credentials_before.stat.checksum | default('')
+      != uye_deploy_uye_mail_credentials_after.stat.checksum | default('')
+  changed_when: true

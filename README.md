@@ -15,7 +15,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `wireguard` | WireGuard VPN server |
 | `filebrowser` | [FileBrowser](https://filebrowser.xyz) web UI |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, Lexikon and SHM applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -242,6 +242,9 @@ ansible-playbook -i inventory/hosts.yml playbooks/rabbitmq.yml
 # Keycloak (see "Keycloak" below for the order; asks for the first administrator)
 ansible-playbook -i inventory/hosts.yml playbooks/keycloak.yml
 
+# Outbound mail relay (see "uye-mail" below for the order; reads the macOS Keychain)
+ansible-playbook -i inventory/hosts.yml playbooks/uye-mail.yml
+
 # uyepress (first application service; see "uyepress" below for inputs and order)
 ansible-playbook -i inventory/hosts.yml playbooks/uyepress.yml \
   -e uyepress_admin_password_hash='$argon2id$...' -e @../uyepress-app-env.yml
@@ -265,6 +268,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | Group | Flag | Services | Hook after acceptance |
 |---|---|---|---|
 | infra-postgres | `uye_deploy_postgres_enabled` | postgres, postgres-backup | tenant provision (blocking: failure rolls back) |
+| uye-mail | `uye_deploy_uye_mail_enabled` | uye-mail (outbound mail relay) | none |
 | infra-keycloak | `uye_deploy_keycloak_enabled` | keycloak (keycloak-config is verified and pulled only) | `uye-keycloak-sync` |
 | infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana | none |
 | infra-telemetry | `uye_deploy_telemetry_enabled` | docker-proxy, alloy-gateway, docker-stats, alloy-node | none |
@@ -293,7 +297,8 @@ verifies. Telemetry manifests are rendered from templates with the host's
 **First install order:** `uye-deploy.yml`, then `postgres.yml`, `keycloak.yml` (needs its tenant and
 the telemetry group enabled; see below), `observability.yml` (Grafana needs Keycloak's network and
 client secret), `telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
-`uyepress.yml` (needs the uyepress Postgres tenant). Each
+`uyepress.yml` (needs the uyepress Postgres tenant). `uye-mail.yml` needs Keycloak and telemetry; see
+"uye-mail" for its order with infra-keycloak. Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 
@@ -309,6 +314,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
 | `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET` |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
+| `uye-mail/sasl_passwd` | Brevo SMTP login and key, copied from the Keychain of the control machine by `uye-mail.yml` |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
 | `mongodb-users.env` | `MONGO_USER_<NAME>` per `infra-mongodb/mongodb/users/<name>.json` |
 | `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
@@ -340,7 +346,8 @@ ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade
 Compose project `infra-keycloak`, single sign-on at `https://auth.uye.rocks`. The runtime contract
 is in the [infra-keycloak README](https://github.com/uye-ltd/infra-keycloak#runtime-contract).
 Networks: `auth-net` (internal; clients call `http://keycloak:8080`), `keycloak-egress` (outbound
-calls and `127.0.0.1:8016` for infra-edge), `postgres-net` and `telemetry-net` (metrics on 9000).
+calls and `127.0.0.1:8016` for infra-edge), `postgres-net`, `telemetry-net` (metrics on 9000) and
+`mail-net` (internal; outgoing mail to `uye-mail:25`).
 It connects directly to `postgres:5432` as `keycloak_owner`, because it migrates its own schema.
 
 After each accepted release the executor runs `/usr/local/libexec/uye-keycloak-sync`. It runs
@@ -376,6 +383,34 @@ only when it is recreated, and until then only the local admin can log in.
 `-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
 restoring the database. Do not change `UYE_CONFIG_CLIENT_SECRET` by itself; follow "Recovery" in
 the infra-keycloak README.
+
+### uye-mail
+
+Compose project `uye-mail`, the outbound mail relay (Postfix through Brevo). The runtime contract is in
+the [relay README](https://github.com/uye-ltd/uye-mail/tree/main/relay). It has no published port:
+clients send to `uye-mail:25` over `mail-net` (internal, `172.22.2.0/24`). `mail-egress` is its way
+out, `telemetry-net` carries metrics. The queue is in the volume `uye-mail_spool`.
+
+`mail-net` belongs to the infra-keycloak group, because Keycloak's manifest names it. The role creates
+networks before it installs manifests, so Keycloak can be recreated at any time, whether or not
+uye-mail is installed.
+
+The Brevo SMTP login and key are the account and password of the item `uye-mail-brevo-smtp` in the
+login Keychain of the control machine. `uye-mail.yml` reads them there and writes them to
+`/etc/uye-deploy/secrets/uye-mail/sasl_passwd`. Without access to the item, and in every other
+playbook, the installed file stays. To rotate the key, update the Keychain item and run `uye-mail.yml`;
+it recreates the relay when the file changed.
+
+Order for the first install:
+
+1. uye-mail is released and its GHCR package `uye-mail-relay` is public; the playbook checks this first.
+2. `uye-mail.yml` (`--check --diff` first). It also installs Keycloak's new manifest and creates
+   `mail-net`. The running Keycloak is not touched.
+3. Set `uye_deploy_uye_mail_enabled: true` in `host_vars`. Until then any other `uye_deploy` playbook
+   drops the group from `targets.json`; the relay keeps running, but is no longer updated.
+4. Merge the infra-keycloak release with the mail settings. The new image makes the executor recreate
+   Keycloak with the new manifest, on `mail-net`, and only then the hook applies the realms. If it is
+   merged before step 2, Keycloak runs, but no mail leaves it until its next release.
 
 ### uyepress
 
