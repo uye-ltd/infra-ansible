@@ -410,11 +410,11 @@ Therefore run `keycloak.yml` first and merge the infra-keycloak release that nee
 If the executor runs between the two steps of the playbook, the group reports
 `unexpected or missing keys` once and recovers in the next cycle.
 
-**Inviting a person.** `keycloak-invite.yml`, in a terminal, asks for the email and optional names. It
+**Inviting a person.** `keycloak-invite.yml`, in a terminal, asks for the email and nothing else. It
 creates the user in the realm `uye`, grants `access` to Lexikon and lets Keycloak send a mail with a link
 that verifies the address and sets the password. It works for 3 days. Repeat the playbook to send the
-mail again; an existing password stays, and someone who has finished gets no mail. The values are not
-stored on the server and do not appear in the output. Do not pass them with `-e`.
+mail again; an existing password stays, and someone who has finished gets no mail. The playbook does not
+write the address to a file on the server or print it. Do not pass it with `-e`.
 
 `-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
 restoring the database. Do not change `UYE_CONFIG_CLIENT_SECRET` by itself; follow "Recovery" in

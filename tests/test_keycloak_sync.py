@@ -25,7 +25,7 @@ DA, DB = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
 SECRETS = {'KC_BOOTSTRAP_ADMIN_CLIENT_SECRET': '1' * 64, 'UYE_CONFIG_CLIENT_SECRET': '2' * 64,
            'GRAFANA_CLIENT_SECRET': '3' * 64, 'LEXIKON_CLIENT_SECRET': '5' * 64}
 PERSON = ('first-admin', 'first-admin@example.com', 'temp "pass" $word')
-GUEST = ('new.person@example.com', 'Анна', "O'Neil $x")
+GUEST = 'new.person@example.com'
 
 
 class HookTest(unittest.TestCase):
@@ -227,27 +227,23 @@ class HookTest(unittest.TestCase):
         self.hook()
         before = self.marker.read_text()
         self.job = subprocess.CompletedProcess([], 0, 'keycloak-config: uye: invitation sent\nother\n')
-        for text, names in (('\n'.join(GUEST) + '\n', GUEST[1:]), (GUEST[0] + '\n\n\n', ('', '')), (GUEST[0], ('', ''))):
+        for text in (GUEST, f'{GUEST}\n', f' {GUEST} \n\n'):
             with self.subTest(text):
                 self.calls.clear()
                 self.assertEqual(self.hook('invite', stdin=text), 'uye: invitation sent\n')
                 argv, kwargs = next(call for call in self.calls if call[0][1] == 'run')
                 self.assertEqual(argv[-2:], ['ghcr.io/uye-ltd/keycloak-config@' + DA, 'invite'])
-                for value in (*GUEST, *SECRETS.values()):
+                for value in (GUEST, *SECRETS.values()):
                     self.assertNotIn(value, argv)
                 self.assertEqual({k: v for k, v in kwargs['env'].items() if k.startswith(('UYE_', 'KC_', 'GRAFANA_', 'LEXIKON_'))},
-                                 {'UYE_CONFIG_CLIENT_SECRET': '2' * 64, 'UYE_INVITE_EMAIL': GUEST[0],
-                                  'UYE_INVITE_FIRST_NAME': names[0], 'UYE_INVITE_LAST_NAME': names[1]})
+                                 {'UYE_CONFIG_CLIENT_SECRET': '2' * 64, 'UYE_INVITE_EMAIL': GUEST})
         self.assertEqual(self.marker.read_text(), before)
 
     def test_invite_rejects_bad_input_without_repeating_it(self):
-        email, first, last = GUEST
-        for text in ('', '\n', 'not-an-email', f'{email} x@example.com', f'{email}\n{first}\n{last}\nextra',
-                     f'{email}\nbad\x07name', f'{email}\n{"x" * 101}'):
+        for text in ('', '\n', 'not-an-email', f'{GUEST} x@example.com', f'{GUEST}\nextra', f'bad\x07{GUEST}'):
             with self.subTest(text), self.assertRaises(module.SyncError) as caught:
                 self.hook('invite', stdin=text)
-            for value in GUEST:
-                self.assertNotIn(value, str(caught.exception))
+            self.assertNotIn(GUEST, str(caught.exception))
         self.assertEqual(self.calls, [])
 
 
@@ -268,13 +264,12 @@ class PlaybookTest(unittest.TestCase):
         text = (ROOT / 'playbooks/keycloak-invite.yml').read_text()
         play = yaml.safe_load(text)[0]
         self.assertTrue(all(item['unsafe'] for item in play['vars_prompt']))
-        names = [item['name'] for item in play['vars_prompt']]
-        self.assertEqual(names, ['keycloak_invite_email', 'keycloak_invite_first_name', 'keycloak_invite_last_name'])
+        self.assertEqual([item['name'] for item in play['vars_prompt']], ['keycloak_invite_email'])
         command = [task for task in play['tasks'] if 'ansible.builtin.command' in task]
         self.assertEqual(len(command), 1)
         self.assertTrue(command[0]['no_log'])
         self.assertTrue(command[0]['vars']['ansible_pipelining'])
-        self.assertFalse([name for name in names if name in json.dumps(command[0]['ansible.builtin.command']['argv'])])
+        self.assertNotIn('keycloak_invite_', json.dumps(command[0]['ansible.builtin.command']['argv']))
         # Elsewhere only the emptiness of the address is tested.
         others = json.dumps([task for task in play['tasks'] if task is not command[0]])
         self.assertEqual(re.findall(r'keycloak_invite_\w+[^"]*', others), ['keycloak_invite_email | length > 0'])
