@@ -97,6 +97,8 @@ uye_deploy_mongodb_enabled: true
 uye_deploy_rabbitmq_enabled: true
 # First application group; install with playbooks/uyepress.yml (needs the Postgres tenant).
 uye_deploy_uyepress_enabled: true
+# The admin area through Keycloak and uye-gate. A run without this flag stops instead of removing it.
+uye_deploy_uyepress_keycloak_login: true
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
 uye_deploy_proxy_service_enabled: true
 # Installed by playbooks/uye-gate.yml. A tree without this flag would drop the group.
