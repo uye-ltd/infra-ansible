@@ -99,6 +99,9 @@ uye_deploy_rabbitmq_enabled: true
 uye_deploy_uyepress_enabled: true
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
 uye_deploy_proxy_service_enabled: true
+# Set to true right after the first run of playbooks/uye-gate.yml, which needs the Postgres tenant
+# and keycloak.yml. Until then any other uye_deploy playbook stops instead of dropping the group.
+uye_deploy_uye_gate_enabled: false
 # Application groups installed on uye-home.
 uye_deploy_lexikon_enabled: true
 uye_deploy_shm_enabled: true

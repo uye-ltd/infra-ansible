@@ -5,6 +5,9 @@
                                    image digest or a secret changed, or the last run did not succeed
   uye-keycloak-sync create-admin   playbooks/keycloak.yml only: create the first administrator from
                                    three stdin lines (username, email, temporary password)
+  uye-keycloak-sync invite         playbooks/keycloak-invite.yml only: create a user of the realm
+                                   `uye` with access to Lexikon and send the invitation, from three
+                                   stdin lines (email, first name, last name; names may be empty)
 
 The digest comes from the executor's own state, so only a verified image runs. Values reach the
 container by name (`--env NAME`), never through argv. Only one run at a time: callers other than
@@ -39,7 +42,8 @@ JOB_LINE = re.compile(r"keycloak-config: ([\x20-\x7e]{1,160})")
 USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]+")
 ID_KEY = "KC_BOOTSTRAP_ADMIN_CLIENT_ID"
-SECRET_KEYS = ("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", "UYE_CONFIG_CLIENT_SECRET", "GRAFANA_CLIENT_SECRET")
+SECRET_KEYS = ("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", "UYE_CONFIG_CLIENT_SECRET", "GRAFANA_CLIENT_SECRET",
+               "LEXIKON_CLIENT_SECRET")
 
 
 class SyncError(Exception):
@@ -185,20 +189,35 @@ def admin_env(text):
     return {"UYE_ADMIN_USERNAME": username, "UYE_ADMIN_EMAIL": email, "UYE_ADMIN_TEMP_PASSWORD": password}
 
 
-def create_admin():
-    person = admin_env(sys.stdin.read(4096))
+def invite_env(text):
+    lines = [line.strip() for line in text.rstrip("\n").split("\n")]
+    if len(lines) > 3:
+        raise SyncError("expected email, first name and last name on stdin")
+    email, *names = lines + [""] * (3 - len(lines))
+    if not EMAIL.fullmatch(email) or not email.isprintable():
+        raise SyncError("invalid email")
+    if any(len(name) > 100 or not name.isprintable() for name in names):
+        raise SyncError("invalid name")
+    return {"UYE_INVITE_EMAIL": email, "UYE_INVITE_FIRST_NAME": names[0], "UYE_INVITE_LAST_NAME": names[1]}
+
+
+PEOPLE_COMMANDS = {"create-admin": admin_env, "invite": invite_env}
+
+
+def person_command(command):
+    person = PEOPLE_COMMANDS[command](sys.stdin.read(4096))
     env = {"UYE_CONFIG_CLIENT_SECRET": job_env()["UYE_CONFIG_CLIENT_SECRET"], **person}
-    for line in run_job(accepted_image(), "create-admin", env):
+    for line in run_job(accepted_image(), command, env):
         print(line)
 
 
 def main(argv):
-    if argv not in ([], ["create-admin"]):
-        raise SyncError("unknown command")
-    if argv:
-        create_admin()
-    else:
+    if not argv:
         bootstrap()
+    elif len(argv) == 1 and argv[0] in PEOPLE_COMMANDS:
+        person_command(argv[0])
+    else:
+        raise SyncError("unknown command")
     return 0
 
 

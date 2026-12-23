@@ -18,8 +18,21 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: [postgres, proxies]
+    networks:
+      postgres:
+      proxies:
+      auth:
+      gate:
+        # The address uye-gate forwards to.
+        aliases: [lexikon-api]
 networks:
+  # Keycloak's signing keys at http://keycloak:8080.
+  auth:
+    external: true
+    name: auth-net
+  gate:
+    external: true
+    name: gate-net
   postgres:
     external: true
     name: postgres-net

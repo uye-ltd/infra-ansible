@@ -3,7 +3,8 @@
 #   grafana-oauth-client-secret  one hex64 value, the source for Grafana's executor `secrets`
 #                                mapping and for the realm configuration
 #   keycloak-config.env          input of uye-keycloak-sync: the two service account secrets are
-#                                generated once, the Grafana secret is copied from the file above
+#                                generated once and so is Lexikon's client secret, which
+#                                tasks/uye-gate.yml copies; Grafana's comes from the file above
 #   keycloak.env                 the server's two secrets: the tenant owner password and the
 #                                temporary account's secret
 # Keycloak migrates its own schema, so it runs as the tenant owner, directly on postgres:5432.
@@ -53,7 +54,7 @@
   vars:
     uye_deploy_secret_env_path: "{{ uye_deploy_keycloak_config_env_path }}"
     uye_deploy_secret_env_fixed: {KC_BOOTSTRAP_ADMIN_CLIENT_ID: uye-bootstrap}
-    uye_deploy_secret_env_keys: [KC_BOOTSTRAP_ADMIN_CLIENT_SECRET, UYE_CONFIG_CLIENT_SECRET]
+    uye_deploy_secret_env_keys: [KC_BOOTSTRAP_ADMIN_CLIENT_SECRET, UYE_CONFIG_CLIENT_SECRET, LEXIKON_CLIENT_SECRET]
 
 # On a first --check these files were only simulated, so there is nothing to read or copy.
 - name: Check seeded Keycloak secrets

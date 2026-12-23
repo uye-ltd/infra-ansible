@@ -1,0 +1,102 @@
+---
+# Root-owned 0600 /etc/uye-deploy/secrets/uye-gate.env, read through Compose env_file.
+#   encryption key   generated once (seed-env.yml): it decrypts the stored Keycloak tokens
+#   managed          DSNs from the uye-gate Postgres tenant, the Lexikon client secret from the realm
+#                    configuration input (tasks/keycloak.yml) and fixed settings; enforced every run
+- name: Require uye-gate dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_postgres_enabled | bool
+      - uye_deploy_keycloak_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+      - uye_deploy_lexikon_enabled | bool
+    fail_msg: uye-gate requires the Postgres, Keycloak, telemetry and Lexikon (it owns gate-net) release groups.
+
+- name: Record uye-gate environment checksum before changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uye_gate_env_path }}"
+  register: uye_deploy_uye_gate_env_before
+
+- name: Check the secret files that uye-gate reads
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/uye-deploy/secrets/postgres-tenants.env
+    - "{{ uye_deploy_keycloak_config_env_path }}"
+  register: uye_deploy_uye_gate_inputs
+
+- name: Read the secret files that uye-gate reads
+  ansible.builtin.slurp:
+    src: "{{ item.item }}"
+  loop: "{{ uye_deploy_uye_gate_inputs.results }}"
+  loop_control:
+    label: "{{ item.item | basename }}"
+  when: item.stat.exists or not ansible_check_mode
+  register: uye_deploy_uye_gate_raw
+  no_log: true
+
+- name: Extract uye-gate secrets without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uye_gate_owner_password: >-
+      {{ (uye_deploy_uye_gate_raw.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYE_GATE_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uye_gate_app_password: >-
+      {{ (uye_deploy_uye_gate_raw.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYE_GATE_APP_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uye_gate_lexikon_secret: >-
+      {{ (uye_deploy_uye_gate_raw.results[1].content | default('') | b64decode
+          | regex_findall('(?m)^LEXIKON_CLIENT_SECRET=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Check that every uye-gate secret is present
+  ansible.builtin.set_fact:
+    uye_deploy_uye_gate_complete: >-
+      {{ [uye_deploy_uye_gate_owner_password, uye_deploy_uye_gate_app_password, uye_deploy_uye_gate_lexikon_secret]
+         | map('length') | list == [64, 64, 64] }}
+  no_log: true
+
+# In check mode a secret may be missing because it was not seeded for real.
+- name: Require the uye-gate Postgres tenant and the Lexikon client secret
+  ansible.builtin.assert:
+    that: uye_deploy_uye_gate_complete | bool
+    fail_msg: >-
+      TENANT_UYE_GATE_* or LEXIKON_CLIENT_SECRET is missing: merge infra-postgres
+      postgres/tenants/uye-gate.conf, keep that checkout next to infra-ansible and run
+      playbooks/postgres.yml, then playbooks/keycloak.yml
+    success_msg: uye-gate secrets present
+  when: not ansible_check_mode
+
+- name: Seed the uye-gate encryption key once
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: "{{ uye_deploy_uye_gate_env_path }}"
+    uye_deploy_secret_env_keys: [APP_ENCRYPTION_KEY]
+
+- name: Write managed uye-gate settings
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uye_gate_env_path }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uye_deploy_uye_gate_managed_env | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: uye_deploy_uye_gate_complete | bool
+  no_log: true
+
+- name: Record uye-gate environment checksum after changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uye_gate_env_path }}"
+  register: uye_deploy_uye_gate_env_after
+
+- name: Recreate the deployed uye-gate when needed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: uye-gate
+    uye_deploy_recreate_service: uye-gate
+    uye_deploy_recreate_manifest: uye-gate.yml
+    uye_deploy_recreate_env_changed: >-
+      {{ uye_deploy_uye_gate_env_before.stat.checksum | default('') != uye_deploy_uye_gate_env_after.stat.checksum | default('') }}

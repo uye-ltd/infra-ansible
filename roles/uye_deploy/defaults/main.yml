@@ -11,12 +11,15 @@ uye_deploy_mongodb_enabled: false
 uye_deploy_rabbitmq_enabled: false
 uye_deploy_uyepress_enabled: false
 uye_deploy_proxy_service_enabled: false
+uye_deploy_uye_gate_enabled: false
 uye_deploy_filebrowser_enabled: false
 # Set by playbooks/filebrowser.yml. The password is used only to create a new database.
 uye_deploy_filebrowser_image: ""
 uye_deploy_filebrowser_admin_password: ""
 uye_deploy_timer_enabled: false
 uye_deploy_lexikon_enabled: false
+# false takes the Keycloak settings away from the Lexikon backend; passwords and API tokens still work.
+uye_deploy_lexikon_keycloak_login: true
 uye_deploy_shm_enabled: false
 uye_deploy_navidrome_enabled: false
 uye_deploy_plex_enabled: false

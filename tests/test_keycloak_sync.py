@@ -23,8 +23,9 @@ REAL_TRUSTED = module.trusted_file
 
 DA, DB = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
 SECRETS = {'KC_BOOTSTRAP_ADMIN_CLIENT_SECRET': '1' * 64, 'UYE_CONFIG_CLIENT_SECRET': '2' * 64,
-           'GRAFANA_CLIENT_SECRET': '3' * 64}
+           'GRAFANA_CLIENT_SECRET': '3' * 64, 'LEXIKON_CLIENT_SECRET': '5' * 64}
 PERSON = ('first-admin', 'first-admin@example.com', 'temp "pass" $word')
+GUEST = ('new.person@example.com', 'Анна', "O'Neil $x")
 
 
 class HookTest(unittest.TestCase):
@@ -82,6 +83,28 @@ class HookTest(unittest.TestCase):
         self.hook()
         self.hook()
         self.assertEqual([job[-2].split('@')[1] for job in self.jobs()], [DA, DB, DB])
+
+    def test_a_secret_unknown_to_the_accepted_image_does_not_stop_it(self):
+        """A secret arrives before the image that uses it: the old job gets it, ignores it and succeeds."""
+        self.hook()
+        self.write_env(LEXIKON_CLIENT_SECRET='6' * 64)
+        self.assertEqual(self.hook(), 'bootstrap applied\n')
+        self.assertEqual(self.jobs()[-1][-2].split('@')[1], DA)
+        self.accept(DB)  # the image that needs it
+        self.assertEqual(self.hook(), 'bootstrap applied\n')
+        self.assertEqual(self.calls[-2][1]['env']['LEXIKON_CLIENT_SECRET'], '6' * 64)
+
+    def test_a_missing_secret_file_entry_keeps_the_last_success_and_heals(self):
+        """The new helper is installed some seconds before the secret is added."""
+        self.hook()
+        complete, before = self.env.read_text(), self.marker.read_text()
+        self.calls.clear()
+        self.env.write_text(complete.replace('LEXIKON_CLIENT_SECRET=' + '5' * 64 + '\n', ''))
+        with self.assertRaisesRegex(module.SyncError, 'unexpected or missing keys'):
+            self.hook()
+        self.assertEqual((self.calls, self.marker.read_text()), ([], before))
+        self.env.write_text(complete)
+        self.assertEqual(self.hook(), 'unchanged\n')
 
     def test_failure_is_retried_until_success(self):
         self.job = subprocess.CompletedProcess([], 1, 'keycloak-config: applying realms\nstack trace\n')
@@ -200,6 +223,33 @@ class HookTest(unittest.TestCase):
             self.hook('apply')
         self.assertEqual(self.calls, [])
 
+    def test_invite_passes_the_person_by_environment_and_keeps_the_marker(self):
+        self.hook()
+        before = self.marker.read_text()
+        self.job = subprocess.CompletedProcess([], 0, 'keycloak-config: uye: invitation sent\nother\n')
+        for text, names in (('\n'.join(GUEST) + '\n', GUEST[1:]), (GUEST[0] + '\n\n\n', ('', '')), (GUEST[0], ('', ''))):
+            with self.subTest(text):
+                self.calls.clear()
+                self.assertEqual(self.hook('invite', stdin=text), 'uye: invitation sent\n')
+                argv, kwargs = next(call for call in self.calls if call[0][1] == 'run')
+                self.assertEqual(argv[-2:], ['ghcr.io/uye-ltd/keycloak-config@' + DA, 'invite'])
+                for value in (*GUEST, *SECRETS.values()):
+                    self.assertNotIn(value, argv)
+                self.assertEqual({k: v for k, v in kwargs['env'].items() if k.startswith(('UYE_', 'KC_', 'GRAFANA_', 'LEXIKON_'))},
+                                 {'UYE_CONFIG_CLIENT_SECRET': '2' * 64, 'UYE_INVITE_EMAIL': GUEST[0],
+                                  'UYE_INVITE_FIRST_NAME': names[0], 'UYE_INVITE_LAST_NAME': names[1]})
+        self.assertEqual(self.marker.read_text(), before)
+
+    def test_invite_rejects_bad_input_without_repeating_it(self):
+        email, first, last = GUEST
+        for text in ('', '\n', 'not-an-email', f'{email} x@example.com', f'{email}\n{first}\n{last}\nextra',
+                     f'{email}\nbad\x07name', f'{email}\n{"x" * 101}'):
+            with self.subTest(text), self.assertRaises(module.SyncError) as caught:
+                self.hook('invite', stdin=text)
+            for value in GUEST:
+                self.assertNotIn(value, str(caught.exception))
+        self.assertEqual(self.calls, [])
+
 
 class PlaybookTest(unittest.TestCase):
     def test_administrator_inputs_are_prompted_and_never_logged(self):
@@ -213,6 +263,29 @@ class PlaybookTest(unittest.TestCase):
         self.assertTrue(users[0]['no_log'])
         self.assertTrue(users[0]['vars']['ansible_pipelining'])
         self.assertNotIn('keycloak_admin_', json.dumps(users[0]['ansible.builtin.command']['argv']))
+
+    def test_invited_person_is_prompted_and_never_logged(self):
+        text = (ROOT / 'playbooks/keycloak-invite.yml').read_text()
+        play = yaml.safe_load(text)[0]
+        self.assertTrue(all(item['unsafe'] for item in play['vars_prompt']))
+        names = [item['name'] for item in play['vars_prompt']]
+        self.assertEqual(names, ['keycloak_invite_email', 'keycloak_invite_first_name', 'keycloak_invite_last_name'])
+        command = [task for task in play['tasks'] if 'ansible.builtin.command' in task]
+        self.assertEqual(len(command), 1)
+        self.assertTrue(command[0]['no_log'])
+        self.assertTrue(command[0]['vars']['ansible_pipelining'])
+        self.assertFalse([name for name in names if name in json.dumps(command[0]['ansible.builtin.command']['argv'])])
+        # Elsewhere only the emptiness of the address is tested.
+        others = json.dumps([task for task in play['tasks'] if task is not command[0]])
+        self.assertEqual(re.findall(r'keycloak_invite_\w+[^"]*', others), ['keycloak_invite_email | length > 0'])
+
+    def test_config_job_and_uye_gate_get_the_same_lexikon_secret(self):
+        tasks = (ROOT / 'roles/uye_deploy/tasks/keycloak.yml').read_text()
+        seeded = re.search(r'uye_deploy_secret_env_keys: \[(.*)\]', tasks)[1].split(', ')
+        self.assertEqual({module.ID_KEY, 'GRAFANA_CLIENT_SECRET', *seeded}, {module.ID_KEY, *module.SECRET_KEYS})
+        gate = (ROOT / 'roles/uye_deploy/tasks/uye-gate.yml').read_text()
+        self.assertIn('^LEXIKON_CLIENT_SECRET=([0-9a-f]{64})$', gate)
+        self.assertIn('uye_deploy_keycloak_config_env_path', gate)
 
     def test_group_is_disabled_by_default(self):
         defaults = yaml.safe_load((ROOT / 'roles/uye_deploy/defaults/main.yml').read_text())

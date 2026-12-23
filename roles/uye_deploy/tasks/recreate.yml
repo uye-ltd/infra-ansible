@@ -1,0 +1,58 @@
+---
+# Recreate a deployed service after its environment file or its manifest changed. The executor does
+# that only for a new image, and its rendered manifest is as old as that image: a new network or
+# alias would otherwise wait for the next release. The signed digest stays the same. Inputs:
+#   uye_deploy_recreate_project, uye_deploy_recreate_service
+#   uye_deploy_recreate_manifest      static manifest under files/compose
+#   uye_deploy_recreate_env_changed   whether the environment file changed in this run
+- name: Check for the executor's rendered manifest of {{ uye_deploy_recreate_service }}
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_recreate_rendered }}"
+  register: uye_deploy_recreate_stat
+
+- name: Read the executor's rendered manifest of {{ uye_deploy_recreate_service }}
+  ansible.builtin.slurp:
+    src: "{{ uye_deploy_recreate_rendered }}"
+  register: uye_deploy_recreate_raw
+  when: uye_deploy_recreate_stat.stat.exists
+
+- name: Compare this run with the running configuration of {{ uye_deploy_recreate_service }}
+  ansible.builtin.set_fact:
+    uye_deploy_recreate_needed: >-
+      {{ uye_deploy_recreate_stat.stat.exists
+         and (uye_deploy_recreate_env_changed | bool
+              or (uye_deploy_recreate_raw.content | b64decode
+                  | regex_replace('ghcr\.io/\S+@sha256:[0-9a-f]{64}', '__UYE_VERIFIED_IMAGE__') | trim)
+                 != (lookup('ansible.builtin.file', 'compose/' ~ uye_deploy_recreate_manifest) | trim)) }}
+
+- name: Announce the recreation of {{ uye_deploy_recreate_service }}
+  ansible.builtin.debug:
+    msg: "{{ uye_deploy_recreate_project }}/{{ uye_deploy_recreate_service }} will be recreated with the same signed image"
+  when: uye_deploy_recreate_needed | bool and ansible_check_mode
+
+# Under the executor lock, so the digest cannot change in between. Compose recreates the container
+# only if the resolved configuration differs; --wait requires it to become healthy.
+- name: Apply the current manifest and environment to {{ uye_deploy_recreate_service }}
+  ansible.builtin.command:
+    argv:
+      - flock
+      - -w
+      - '300'
+      - /var/lib/uye-deploy/lock
+      - sh
+      - -euc
+      - |
+        image=$(sed -n 's/^ *image: \(ghcr\.io\/[a-z0-9/-]*@sha256:[0-9a-f]\{64\}\)$/\1/p' "$2")
+        test -n "$image"
+        umask 077
+        sed "s|__UYE_VERIFIED_IMAGE__|$image|" "$1" > "$2.new"
+        mv "$2.new" "$2"
+        exec docker compose --project-name "$3" --project-directory /etc/uye-deploy/compose -f "$2" \
+          up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$4"
+      - sh
+      - "/etc/uye-deploy/compose/{{ uye_deploy_recreate_manifest }}"
+      - "{{ uye_deploy_recreate_rendered }}"
+      - "{{ uye_deploy_recreate_project }}"
+      - "{{ uye_deploy_recreate_service }}"
+  when: uye_deploy_recreate_needed | bool and not ansible_check_mode
+  changed_when: true

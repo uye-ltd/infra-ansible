@@ -146,6 +146,15 @@ uye_deploy_group_proxy_service:
     - {key: server, repo: ghcr.io/uye-ltd/proxy-service, project: proxy-service, service: proxy-service,
        manifest: proxy-service.yml, health: healthy}
 
+# Login gateway of the applications. It needs its Postgres tenant and Keycloak.
+uye_deploy_group_uye_gate:
+  name: uye-gate
+  github_repo: uye-ltd/uye-gate
+  workflow: deploy.yml
+  images:
+    - {key: gate, repo: ghcr.io/uye-ltd/uye-gate, project: uye-gate, service: uye-gate,
+       manifest: uye-gate.yml, health: healthy}
+
 # LAN file browser. It replaced a systemd service; tasks/filebrowser.yml prepares its database.
 uye_deploy_group_filebrowser:
   name: filebrowser
@@ -185,7 +194,7 @@ uye_deploy_volumes:
 
 uye_deploy_networks:
   - {name: postgres-net, owner: infra-postgres, internal: false}
-  # Keycloak: clients (the config job, Grafana, later uye-gate and backends) reach it on auth-net,
+  # Keycloak: clients (the config job, Grafana, uye-gate and backends) reach it on auth-net,
   # which has no egress; keycloak-egress carries the published loopback port and outbound calls.
   - {name: auth-net, owner: infra-keycloak, internal: true}
   - {name: keycloak-egress, owner: infra-keycloak, internal: false}
@@ -212,6 +221,10 @@ uye_deploy_networks:
   - {name: proxy-egress, owner: proxy-service, internal: false}
   - {name: filebrowser-net, owner: filebrowser, internal: false}
   - {name: lexikon-web-net, owner: lexikon, internal: false}
+  # uye-gate calls the backends here. Lexikon's manifest needs the network, so Lexikon's group owns
+  # it: it exists wherever that manifest is installed, also before uye-gate.
+  - {name: gate-net, owner: lexikon, internal: true}
+  - {name: uye-gate-public, owner: uye-gate, internal: false}
   - {name: shm_default, owner: shm, internal: false, create: false}
   # infra-edge reaches Navidrome through this network's gateway. The subnet must equal
   # ExtAuth.TrustedSources in navidrome-hub (docker/navidrome/navidrome.toml).
@@ -236,6 +249,7 @@ uye_deploy_resource_owner_enabled:
   infra-portainer: true
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
   proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
+  uye-gate: "{{ uye_deploy_uye_gate_enabled | bool }}"
   filebrowser: "{{ uye_deploy_filebrowser_enabled | bool }}"
   lexikon: "{{ uye_deploy_lexikon_enabled | bool }}"
   shm: "{{ uye_deploy_shm_enabled | bool }}"
@@ -284,6 +298,25 @@ uye_deploy_proxy_service_managed_env:
   APP_POSTGRES_ORM__MAX_OVERFLOW: "5"
   APP_ALLOWED_HOSTS: '["proxy.uye.rocks","proxy-service"]'
   # The port is bound to loopback, so only infra-edge and proxy-net containers reach it.
+  FORWARDED_ALLOW_IPS: "*"
+
+# uye-gate environment (tasks/uye-gate.yml). Managed values are rewritten every run;
+# APP_ENCRYPTION_KEY is seeded once beside them. The client secret is Keycloak's LEXIKON_CLIENT_SECRET.
+uye_deploy_uye_gate_env_path: /etc/uye-deploy/secrets/uye-gate.env
+uye_deploy_uye_gate_managed_env:
+  APP_ENVIRONMENT: production
+  APP_KEYCLOAK__ISSUER: https://auth.uye.rocks/realms/uye
+  APP_KEYCLOAK__INTERNAL_URL: http://keycloak:8080/realms/uye
+  APP_POSTGRES_ORM__DSN: "postgresql+psycopg://uye_gate_app:{{ uye_deploy_uye_gate_app_password }}\
+    @{{ uye_deploy_postgres_runtime_endpoint }}/uye_gate"
+  APP_POSTGRES_ORM__MIGRATION_DSN: "postgresql+psycopg://uye_gate_owner:{{ uye_deploy_uye_gate_owner_password }}@postgres:5432/uye_gate"
+  # Stays below the tenant's CONNECTION_LIMIT together with the default pool of 5.
+  APP_POSTGRES_ORM__MAX_OVERFLOW: "5"
+  APP_SITES__LEXIKON__HOST: lexikon.uye.rocks
+  APP_SITES__LEXIKON__UPSTREAM: http://lexikon-api:8000
+  APP_SITES__LEXIKON__CLIENT_ID: lexikon
+  APP_SITES__LEXIKON__CLIENT_SECRET: "{{ uye_deploy_uye_gate_lexikon_secret }}"
+  # The port is bound to loopback, so only infra-edge reaches it.
   FORWARDED_ALLOW_IPS: "*"
 
 # filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml.
@@ -344,3 +377,6 @@ uye_deploy_group_plex:
 
 # The server's own token, readable by the exporter (GID 1000). playbooks/plex.yml writes it.
 uye_deploy_plex_token_path: /etc/uye-deploy/secrets/plex/token
+
+# The executor's rendered copy of a manifest with the accepted digest (tasks/recreate.yml).
+uye_deploy_recreate_rendered: "/var/lib/uye-deploy/rendered/{{ uye_deploy_recreate_project }}-{{ uye_deploy_recreate_service }}.yml"
