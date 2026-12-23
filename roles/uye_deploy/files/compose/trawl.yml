@@ -1,0 +1,56 @@
+services:
+  trawl:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runs as UID 1001; all settings except the proxy gateway are in the image (infra-trawl).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Browser profiles; counts towards mem_limit, like /dev/shm.
+    tmpfs: ["/tmp:size=1g,mode=1777"]
+    shm_size: 1g
+    # Three browsers: the smoke test of infra-trawl alone peaks near 4 GB. One core stays free for the
+    # other services.
+    mem_limit: 6g
+    cpus: 3
+    pids_limit: 2048
+    # 60 s for running requests and 30 s to close the browsers. The executor gives Compose 180 s.
+    stop_grace_period: 100s
+    environment:
+      # Tier 4, after the server's own address was refused. proxy-service picks the proxy: the group
+      # of the service infra-trawl-trawl. TRAWL stops using an entry for 5 minutes, for every site,
+      # after one refusal; eight entries of the same gateway keep the fallback available. The gateway
+      # ignores the logins, which only make the entries differ.
+      RESIDENTIAL_PROXY_URL: "http://t1:x@proxy-service:3128,http://t2:x@proxy-service:3128,\
+        http://t3:x@proxy-service:3128,http://t4:x@proxy-service:3128,http://t5:x@proxy-service:3128,\
+        http://t6:x@proxy-service:3128,http://t7:x@proxy-service:3128,http://t8:x@proxy-service:3128"
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    # Not published: the API has no login and opens internal addresses too.
+    expose: ["8191"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "8191"
+    healthcheck:
+      test: [CMD, curl, -sf, -o, /dev/null, "http://127.0.0.1:8191/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 170s
+      start_interval: 3s
+    # Consumers call http://trawl:8191 on trawl-net.
+    networks: [consumers, egress, proxy, telemetry]
+networks:
+  consumers:
+    external: true
+    name: trawl-net
+  egress:
+    external: true
+    name: trawl-egress
+  proxy:
+    external: true
+    name: proxy-net
+  telemetry:
+    external: true
+    name: telemetry-net

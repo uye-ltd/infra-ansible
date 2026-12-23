@@ -1,0 +1,15 @@
+# TRAWL has no secrets. Its settings are in the image, its limits and networks in the manifest.
+- name: Require TRAWL dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_proxy_service_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+    fail_msg: TRAWL requires the proxy-service (it owns proxy-net) and telemetry (telemetry-net) release groups.
+
+- name: Recreate the deployed TRAWL when its manifest changed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: infra-trawl
+    uye_deploy_recreate_service: trawl
+    uye_deploy_recreate_manifest: trawl.yml
+    uye_deploy_recreate_env_changed: false

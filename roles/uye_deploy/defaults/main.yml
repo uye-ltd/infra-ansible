@@ -25,6 +25,8 @@ uye_deploy_uyepress_enabled: false
 # site of the gate, two networks and the settings of the server. The old password goes on working.
 uye_deploy_uyepress_keycloak_login: false
 uye_deploy_proxy_service_enabled: false
+# true also connects the uyepress server to TRAWL.
+uye_deploy_trawl_enabled: false
 uye_deploy_uye_gate_enabled: false
 uye_deploy_filebrowser_enabled: false
 # Set by playbooks/filebrowser.yml. The password is used only to create a new database.
