@@ -1,8 +1,8 @@
 ---
 # Invite one person into the realm `uye` and give them access to Lexikon. Keycloak sends the mail
 # that verifies the address and sets the password; the link works for 3 days. Run it in a terminal.
-# Repeating it is safe: an existing password stays, and the mail goes out again only to someone who
-# has not finished.
+# Repeating it is safe: someone who has finished keeps the account and gets no mail; for anybody else
+# the account is created again and the mail goes out again.
 #
 # The prompt is the only way in: the address is never in git, on a command line, in a log or in a
 # file on the server. Do not pass it with -e.

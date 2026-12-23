@@ -4,7 +4,8 @@
 #                                mapping and for the realm configuration
 #   keycloak-config.env          input of uye-keycloak-sync: the two service account secrets are
 #                                generated once and so is Lexikon's client secret, which
-#                                tasks/uye-gate.yml copies; Grafana's comes from the file above
+#                                tasks/uye-gate.yml copies; Grafana's comes from the file above.
+#                                The keys of Cloudflare and Google are optional
 #   keycloak.env                 the server's two secrets: the tenant owner password and the
 #                                temporary account's secret
 # Keycloak migrates its own schema, so it runs as the tenant owner, directly on postgres:5432.
@@ -105,6 +106,23 @@
     create: true
   when: uye_deploy_keycloak_grafana_secret | length == 64
   no_log: true
+
+- name: Set or remove the optional keys of Cloudflare and Google
+  ansible.builtin.include_tasks: keycloak-optional.yml
+  loop:
+    - name: Turnstile
+      public: TURNSTILE_SITE_KEY
+      public_value: "{{ uye_deploy_keycloak_turnstile_site_key }}"
+      secret: TURNSTILE_SECRET_KEY
+      item: uye-keycloak-turnstile-secret
+    - name: Google
+      public: GOOGLE_CLIENT_ID
+      public_value: "{{ uye_deploy_keycloak_google_client_id }}"
+      secret: GOOGLE_CLIENT_SECRET
+      item: uye-keycloak-google-client-secret
+  loop_control:
+    loop_var: uye_deploy_keycloak_feature
+    label: "{{ uye_deploy_keycloak_feature.name }}"
 
 - name: Record the Keycloak environment checksum before changes
   ansible.builtin.stat:

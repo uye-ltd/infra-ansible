@@ -24,6 +24,8 @@ REAL_TRUSTED = module.trusted_file
 DA, DB = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
 SECRETS = {'KC_BOOTSTRAP_ADMIN_CLIENT_SECRET': '1' * 64, 'UYE_CONFIG_CLIENT_SECRET': '2' * 64,
            'GRAFANA_CLIENT_SECRET': '3' * 64, 'LEXIKON_CLIENT_SECRET': '5' * 64}
+OPTIONAL = {'TURNSTILE_SITE_KEY': '0xSITE-key_1', 'TURNSTILE_SECRET_KEY': '0xSECRET-key_1',
+            'GOOGLE_CLIENT_ID': '1-a.apps.googleusercontent.com', 'GOOGLE_CLIENT_SECRET': 'test-client_secret'}
 PERSON = ('first-admin', 'first-admin@example.com', 'temp "pass" $word')
 GUEST = 'new.person@example.com'
 
@@ -105,6 +107,48 @@ class HookTest(unittest.TestCase):
         self.assertEqual((self.calls, self.marker.read_text()), ([], before))
         self.env.write_text(complete)
         self.assertEqual(self.hook(), 'unchanged\n')
+
+    def test_optional_keys_reach_the_job_in_pairs(self):
+        self.hook()
+        env = self.calls[-2][1]['env']
+        self.assertFalse(set(OPTIONAL) & set(env))
+        for names in (('TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'), ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'), tuple(OPTIONAL)):
+            with self.subTest(names):
+                self.write_env(**{name: OPTIONAL[name] for name in names})
+                self.assertEqual(self.hook(), 'bootstrap applied\n')
+                argv, kwargs = self.calls[-2]
+                self.assertEqual({k: v for k, v in kwargs['env'].items() if k in OPTIONAL}, {k: OPTIONAL[k] for k in names})
+                self.assertFalse(set(OPTIONAL.values()) & set(argv))
+                self.assertEqual(self.hook(), 'unchanged\n')
+
+    def test_optional_keys_that_disappear_reach_the_job_as_absent(self):
+        """The job itself decides whether it may run without them."""
+        self.write_env(**OPTIONAL)
+        self.hook()
+        self.write_env()
+        self.job = subprocess.CompletedProcess([], 1, 'keycloak-config: registration is on, so x are required\n')
+        for _ in range(2):
+            with self.assertRaisesRegex(module.SyncError, 'last message: registration is on, so x are required$'):
+                self.hook()
+        self.assertFalse(set(OPTIONAL) & set(self.calls[-2][1]['env']))
+
+    def test_half_a_pair_or_a_malformed_optional_key_never_runs_a_container(self):
+        for name in OPTIONAL:
+            with self.subTest(name), self.assertRaisesRegex(module.SyncError, 'unexpected or missing keys'):
+                self.write_env(**{name: OPTIONAL[name]})
+                self.hook()
+            for value in ('', 'with space', '"quoted"', '$(env:PATH)', 'x' * 201):
+                with self.subTest((name, value)), self.assertRaisesRegex(module.SyncError, '^invalid value in job.env$'):
+                    self.write_env(**{**OPTIONAL, name: value})
+                    self.hook()
+        self.assertEqual(self.calls, [])
+
+    def test_failure_text_never_repeats_optional_secrets(self):
+        self.write_env(**OPTIONAL)
+        self.job = subprocess.CompletedProcess([], 1, 'keycloak-config: safe\n' + ''.join(
+            f'keycloak-config: leak {OPTIONAL[name]}\n' for name in ('TURNSTILE_SECRET_KEY', 'GOOGLE_CLIENT_SECRET')))
+        with self.assertRaisesRegex(module.SyncError, 'last message: safe$'):
+            self.hook()
 
     def test_failure_is_retried_until_success(self):
         self.job = subprocess.CompletedProcess([], 1, 'keycloak-config: applying realms\nstack trace\n')
@@ -281,6 +325,21 @@ class PlaybookTest(unittest.TestCase):
         gate = (ROOT / 'roles/uye_deploy/tasks/uye-gate.yml').read_text()
         self.assertIn('^LEXIKON_CLIENT_SECRET=([0-9a-f]{64})$', gate)
         self.assertIn('uye_deploy_keycloak_config_env_path', gate)
+
+    def test_optional_keys_are_off_by_default_and_their_secrets_come_from_the_keychain(self):
+        defaults = yaml.safe_load((ROOT / 'roles/uye_deploy/defaults/main.yml').read_text())
+        tasks = yaml.safe_load((ROOT / 'roles/uye_deploy/tasks/keycloak.yml').read_text())
+        features = next(task['loop'] for task in tasks if task.get('ansible.builtin.include_tasks') == 'keycloak-optional.yml')
+        self.assertEqual([(f['public'], f['secret']) for f in features], list(module.OPTIONAL_PAIRS))
+        play = yaml.safe_load((ROOT / 'playbooks/keycloak.yml').read_text())[0]
+        read = next(task for task in play['pre_tasks'] if 'security' in task.get('ansible.builtin.command', {}).get('argv', []))
+        self.assertTrue(read['no_log'])
+        self.assertEqual(read['delegate_to'], 'localhost')
+        self.assertFalse(read['become'])
+        self.assertEqual([item['name'] for item in read['loop']], [f['item'] for f in features])
+        for feature in features:
+            name = re.fullmatch(r'{{ (\w+) }}', feature['public_value'])[1]
+            self.assertEqual((defaults[name], defaults['uye_deploy_keycloak_' + feature['secret'].lower()]), ('', ''))
 
     def test_group_is_disabled_by_default(self):
         defaults = yaml.safe_load((ROOT / 'roles/uye_deploy/defaults/main.yml').read_text())

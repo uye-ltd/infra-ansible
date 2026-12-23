@@ -332,7 +332,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
-| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET` |
+| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
 | `uye-mail/sasl_passwd` | Brevo SMTP login and key, copied from the Keychain of the control machine by `uye-mail.yml` |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
@@ -413,8 +413,38 @@ If the executor runs between the two steps of the playbook, the group reports
 **Inviting a person.** `keycloak-invite.yml`, in a terminal, asks for the email and nothing else. It
 creates the user in the realm `uye`, grants `access` to Lexikon and lets Keycloak send a mail with a link
 that verifies the address and sets the password. It works for 3 days. Repeat the playbook to send the
-mail again; an existing password stays, and someone who has finished gets no mail. The playbook does not
-write the address to a file on the server or print it. Do not pass it with `-e`.
+mail again; the older link then stops working, and someone who has finished keeps the account and gets no
+mail. An account whose address was never verified is removed and created again, because somebody else may
+have registered it. The playbook does not write the address to a file on the server or print it. Do not
+pass it with `-e`.
+
+**Turnstile and Google.** Both are off until their keys exist. The
+[infra-keycloak README](https://github.com/uye-ltd/infra-keycloak#keys-of-cloudflare-and-google) says how to
+create them. The site key and the client ID are public and go into `host_vars`:
+
+```yaml
+uye_deploy_keycloak_turnstile_site_key: <site key>
+uye_deploy_keycloak_google_client_id: <client ID>
+```
+
+The secrets go into the login Keychain of the control machine. Each command asks for the value, twice, and
+shows nothing; `-w` must stay the last option:
+
+```bash
+security add-generic-password -U -a uye-keycloak -s uye-keycloak-turnstile-secret -w
+security add-generic-password -U -a uye-keycloak -s uye-keycloak-google-client-secret -w
+```
+
+Then run `keycloak.yml` (`--check --diff` first). It copies the secrets into `keycloak-config.env`, and the
+hook applies the realms with them. One feature works without the other. Without access to an item, and in
+every other playbook, the installed secret stays. To rotate a key, repeat its command and run `keycloak.yml`.
+To switch a feature off, empty its public value and run `keycloak.yml`. While registration is open, the job
+refuses to run without the Turnstile keys: the group then reports
+`bootstrap exited 1, last message: registration is on, ...`, and Turnstile stays on.
+
+This helper and an infra-keycloak release without these features work together in both directions, so the
+two can be merged in any order. Set the values only when both are installed: an older image ignores them.
+An older helper refuses a file that has them, so empty both values before you go back to one.
 
 `-e keycloak_force_bootstrap=true` applies the realms again when nothing changed, for example after
 restoring the database. Do not change `UYE_CONFIG_CLIENT_SECRET` by itself; follow "Recovery" in

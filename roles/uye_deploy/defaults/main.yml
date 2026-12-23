@@ -29,4 +29,10 @@ uye_deploy_lexikon_deepl_api_key: ""
 # Set only by playbooks/uye-mail.yml, from the control machine's Keychain.
 uye_deploy_uye_mail_smtp_login: ""
 uye_deploy_uye_mail_smtp_key: ""
+# Cloudflare Turnstile and the Google login of the realm uye. These two values are public; an empty one
+# switches its feature off. The secrets are set only by playbooks/keycloak.yml, from the Keychain.
+uye_deploy_keycloak_turnstile_site_key: ""
+uye_deploy_keycloak_google_client_id: ""
+uye_deploy_keycloak_turnstile_secret_key: ""
+uye_deploy_keycloak_google_client_secret: ""
 uye_deploy_lexikon_wiktionary_user_agent: ""
