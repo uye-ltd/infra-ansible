@@ -1,0 +1,78 @@
+---
+# One pair of keys in keycloak-config.env: a public value from the inventory and a secret, which only
+# playbooks/keycloak.yml has. Every other run keeps the installed secret. An empty public value
+# removes both. Input: uye_deploy_keycloak_feature, see tasks/keycloak.yml.
+- name: Remove the keys of a feature that is off
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_keycloak_config_env_path }}"
+    regexp: "^({{ uye_deploy_keycloak_feature.public }}|{{ uye_deploy_keycloak_feature.secret }})="
+    state: absent
+  when: uye_deploy_keycloak_feature.public_value | length == 0
+  diff: false
+  no_log: true
+
+- name: Set the keys of a feature that is on
+  when: uye_deploy_keycloak_feature.public_value | length > 0
+  vars:
+    uye_deploy_keycloak_feature_secret: "{{ lookup('vars', 'uye_deploy_keycloak_' + uye_deploy_keycloak_feature.secret | lower) }}"
+  block:
+    - name: Check the format of the values
+      ansible.builtin.set_fact:
+        uye_deploy_keycloak_feature_valid: >-
+          {{ uye_deploy_keycloak_feature.public_value is match('^[A-Za-z0-9._-]{1,200}$')
+             and uye_deploy_keycloak_feature_secret is match('^[A-Za-z0-9._-]{0,200}$') }}
+      no_log: true
+
+    - name: Require the expected format
+      ansible.builtin.assert:
+        that: uye_deploy_keycloak_feature_valid | bool
+        fail_msg: >-
+          {{ uye_deploy_keycloak_feature.public }} and {{ uye_deploy_keycloak_feature.secret }} may have
+          only letters, digits, ".", "-" and "_". Copy both again.
+        quiet: true
+
+    # With pipelining the module arguments travel over SSH stdin and are not written to a temporary file.
+    - name: Store the secret when supplied
+      ansible.builtin.lineinfile:
+        path: "{{ uye_deploy_keycloak_config_env_path }}"
+        regexp: "^{{ uye_deploy_keycloak_feature.secret }}="
+        line: "{{ uye_deploy_keycloak_feature.secret }}={{ uye_deploy_keycloak_feature_secret }}"
+        owner: root
+        group: root
+        mode: '0600'
+        create: true
+      vars:
+        ansible_pipelining: true
+      when: uye_deploy_keycloak_feature_secret | length > 0
+      diff: false
+      no_log: true
+
+    - name: Look for the installed secret
+      ansible.builtin.command:
+        argv: [grep, -q, "^{{ uye_deploy_keycloak_feature.secret }}=.", "{{ uye_deploy_keycloak_config_env_path }}"]
+      register: uye_deploy_keycloak_feature_installed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the installed secret
+      ansible.builtin.assert:
+        that: uye_deploy_keycloak_feature_installed.rc == 0
+        fail_msg: >-
+          {{ uye_deploy_keycloak_feature.public }} is set, but there is no {{ uye_deploy_keycloak_feature.secret }}:
+          run playbooks/keycloak.yml on the machine whose login Keychain holds {{ uye_deploy_keycloak_feature.item }},
+          and allow access to it.
+        quiet: true
+      when: not ansible_check_mode
+
+    # Last, so a missing secret stops the playbook before the pair is incomplete.
+    - name: Store the public value
+      ansible.builtin.lineinfile:
+        path: "{{ uye_deploy_keycloak_config_env_path }}"
+        regexp: "^{{ uye_deploy_keycloak_feature.public }}="
+        line: "{{ uye_deploy_keycloak_feature.public }}={{ uye_deploy_keycloak_feature.public_value }}"
+        owner: root
+        group: root
+        mode: '0600'
+        create: true
+      diff: false

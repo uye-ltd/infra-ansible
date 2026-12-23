@@ -44,6 +44,10 @@ EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]+")
 ID_KEY = "KC_BOOTSTRAP_ADMIN_CLIENT_ID"
 SECRET_KEYS = ("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", "UYE_CONFIG_CLIENT_SECRET", "GRAFANA_CLIENT_SECRET",
                "LEXIKON_CLIENT_SECRET")
+# Issued by Cloudflare and Google. Both values of a pair or none: without them the job leaves the
+# feature off, and refuses to run when the realm allows registration without Turnstile.
+OPTIONAL_PAIRS = (("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"), ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"))
+OPTIONAL_VALUE = re.compile(r"[A-Za-z0-9._-]{1,200}")
 
 
 class SyncError(Exception):
@@ -78,9 +82,11 @@ def read_env(path):
 
 def job_env():
     values = read_env(JOB_ENV)
-    if set(values) != {ID_KEY, *SECRET_KEYS}:
+    optional = {key for pair in OPTIONAL_PAIRS if values.keys() & set(pair) for key in pair}
+    if set(values) != {ID_KEY, *SECRET_KEYS, *optional}:
         raise SyncError(f"unexpected or missing keys in {JOB_ENV.name}")
-    if not CLIENT_ID.fullmatch(values[ID_KEY]) or not all(HEX64.fullmatch(values[key]) for key in SECRET_KEYS):
+    if not CLIENT_ID.fullmatch(values[ID_KEY]) or not all(HEX64.fullmatch(values[key]) for key in SECRET_KEYS) \
+            or not all(OPTIONAL_VALUE.fullmatch(values[key]) for key in optional):
         raise SyncError(f"invalid value in {JOB_ENV.name}")
     return values
 
@@ -134,7 +140,7 @@ def remove_container():
 
 def job_lines(output, env):
     """The job's own messages; a line that contains any passed secret is dropped."""
-    secrets = [value for key, value in env.items() if key.endswith(("_SECRET", "_PASSWORD"))]
+    secrets = [value for key, value in env.items() if key.endswith(("_SECRET", "_SECRET_KEY", "_PASSWORD"))]
     lines = [match[1] for match in map(JOB_LINE.fullmatch, output.splitlines()) if match]
     return [line for line in lines if not any(secret in line for secret in secrets)]
 

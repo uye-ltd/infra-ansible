@@ -7,6 +7,11 @@
 #   -e keycloak_force_bootstrap=true   apply the realms again although nothing changed, for
 #                                      example after restoring the keycloak database
 #
+# Turnstile and the Google login of the realm `uye` are optional. Their public values are in
+# host_vars, their secrets are passwords in the login Keychain of the control machine: the items
+# `uye-keycloak-turnstile-secret` and `uye-keycloak-google-client-secret`. macOS may ask for
+# permission. Without access to an item the installed secret stays. Never pass them with -e.
+#
 # Afterwards set uye_deploy_keycloak_enabled: true in host_vars.
 - name: Install trusted Keycloak release
   hosts: servers
@@ -38,6 +43,41 @@
           ghcr.io/uye-ltd/keycloak and keycloak-config must be published by infra-keycloak main,
           signed and public. Merge it, wait for CI and make both packages public first.
         success_msg: both images are published and signed
+
+    - name: Read the secrets of Turnstile and Google from the Keychain
+      ansible.builtin.command:
+        argv: [security, find-generic-password, -s, "{{ item.name }}", -w]
+      loop:
+        - name: uye-keycloak-turnstile-secret
+          wanted: "{{ uye_deploy_keycloak_turnstile_site_key | default('') | length > 0 }}"
+        - name: uye-keycloak-google-client-secret
+          wanted: "{{ uye_deploy_keycloak_google_client_id | default('') | length > 0 }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.wanted | bool
+      delegate_to: localhost
+      become: false
+      register: keycloak_keychain
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    # A failed or skipped call has no output, and an empty value keeps the installed secret.
+    - name: Use the secrets that are readable
+      ansible.builtin.set_fact:
+        uye_deploy_keycloak_turnstile_secret_key: "{{ keycloak_keychain.results[0].stdout | default('') }}"
+        uye_deploy_keycloak_google_client_secret: "{{ keycloak_keychain.results[1].stdout | default('') }}"
+      no_log: true
+
+    - name: Report where the secrets come from
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item.name }}: {{ 'not used' if item is skipped else 'read from the Keychain' if item.rc | default(1) == 0
+             else 'no access; the installed secret is kept' }}
+      loop: "{{ keycloak_keychain.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
   roles:
     - uye_deploy
   tasks:
