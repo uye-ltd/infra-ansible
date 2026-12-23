@@ -318,8 +318,8 @@ result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 
 **A changed manifest or environment.** The executor recreates a service only when its image changes.
 A playbook installs a new manifest under `/etc/uye-deploy/compose/`, but a running container keeps the
-old one until the next release. For uye-gate, the Lexikon backend and postgres-backup
-`tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
+old one until the next release. For uye-gate, the Lexikon backend, the uyepress server and
+postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
 with, or the environment file changed, any playbook with the role recreates the container with the same
 signed digest.
 
@@ -334,7 +334,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
-| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
+| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `UYEPRESS_CLIENT_SECRET` (only with the Keycloak login of uyepress), `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
 | `uye-mail/sasl_passwd` | Brevo SMTP login and key, copied from the Keychain of the control machine by `uye-mail.yml` |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
@@ -345,7 +345,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `navidrome.env` | `ND_PASSWORDENCRYPTIONKEY`, copied once from the former checkout and never generated: another key makes the stored passwords unreadable (keep a copy outside the server) |
 | `plex/token` | the Plex server's own token for the exporter, written by `plex.yml` |
 | `proxy-service.env` | proxy-service settings: DSNs from the tenant passwords and `APP_ENCRYPTION_KEY` (generated once; keep a copy outside the server) |
-| `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
+| `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` and the optional `UYEPRESS_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 
 User specs are copied as root-owned snapshots from the control machine's sibling checkouts
@@ -447,6 +447,8 @@ does not know a key ignores it; an image that needs a missing one fails without 
 Therefore run `keycloak.yml` first and merge the infra-keycloak release that needs a new secret second.
 If the executor runs between the two steps of the playbook, the group reports
 `unexpected or missing keys` once and recovers in the next cycle.
+`UYEPRESS_CLIENT_SECRET` is optional: it exists only while `uye_deploy_uyepress_keycloak_login` is on, and
+without it the job switches the client `uyepress` off.
 
 **Inviting a person.** `keycloak-invite.yml`, in a terminal, asks for the email and nothing else. It
 creates the user in the realm `uye`, grants `access` to Lexikon and lets Keycloak send a mail with a link
@@ -554,12 +556,34 @@ The server also joins `postgres-net` and is never published. Volume `uyepress_da
   UYEPRESS_SPOTIFY__CLIENT_SECRET: ...}`; each given key is written, others are kept. Keep the
   file outside the repository. Delete a key by editing the file on the server.
 
-When the file changes and the server is already deployed, the role recreates the server with
-the executor's rendered manifest (same signed digest) under the executor lock.
+When the file or the manifest changes and the server is already deployed, the role recreates the
+server once with the same signed digest under the executor lock.
 
 Order: merge `infra-postgres/postgres/tenants/uyepress.conf` and run `postgres.yml`, then
 `uyepress.yml` (it reruns the Postgres release so the tenant is provisioned, then applies
 uyepress and requires `ok`). infra-edge proxies `press.uye.rocks` to `127.0.0.1:8012`.
+
+**Login through Keycloak.** `uye_deploy_uyepress_keycloak_login: true` in `host_vars` prepares the admin area
+for Keycloak and uye-gate. It needs the Keycloak, uye-gate and Lexikon groups, and an infra-keycloak and a
+uye-gate release that know the client and the level of its logins. One run of any playbook with the role, best
+`keycloak.yml`:
+
+1. installs the new `uye-keycloak-sync`, then creates `UYEPRESS_CLIENT_SECRET` in `keycloak-config.env`; an
+   older helper refuses that key;
+2. adds the issuer and the internal address of Keycloak to `uyepress.env`, connects the server to `auth-net` and
+   `gate-net` and recreates it once. The site answers, but its API is away for some seconds;
+3. adds the site `uyepress` to `uye-gate.env`, whole or not at all, and recreates uye-gate once. Logins and the
+   API of Lexikon are away for some seconds;
+4. applies the realms, which switches the client `uyepress` on. Keycloak does not restart.
+
+Browsers still reach the server directly until infra-edge sends `/auth/` and `/api/` to uye-gate. Merge that
+last. The admin password works before and after it.
+
+Way back: revert infra-edge first. Then set the flag to `false` and run
+`keycloak.yml -e uye_deploy_remove_groups=uyepress-keycloak-login`. It removes everything above, the secret
+included, and recreates the server and the gate once each. Without that variable the run stops before it
+changes anything: a missing flag usually means an outdated checkout. A checkout from before the flag has no such
+check, so do not run one while the login is on. If it happened, a run of a current one repairs the server.
 
 ### proxy-service
 
@@ -583,13 +607,15 @@ infra-edge site last.
 
 Compose project `uye-gate`, the login gateway of the applications. The runtime contract is in the
 [uye-gate README](https://github.com/uye-ltd/uye-gate#runtime-contract). Networks: `auth-net` (Keycloak
-in both directions), `gate-net` (internal; backends, today `http://lexikon-api:8000`), `postgres-net`,
+in both directions), `gate-net` (internal; backends: `http://lexikon-api:8000` and, with its Keycloak login,
+`http://uyepress-server:8010`), `postgres-net`,
 `telemetry-net` (metrics on 8000) and `uye-gate-public` for `127.0.0.1:8017`. `gate-net` belongs to the
 Lexikon group, because Lexikon's manifest names it.
 
 `/etc/uye-deploy/secrets/uye-gate.env` (root, 0600) is built by `roles/uye_deploy/tasks/uye-gate.yml`.
 `APP_ENCRYPTION_KEY` is generated once. It only protects sessions: after its loss everybody signs in
-again, so it needs no copy outside the server. Other values are rewritten every run.
+again, so it needs no copy outside the server. Other values are rewritten every run. A site with a missing value
+stops the gate for all sites; a site whose backend is down answers `502` and leaves the others alone.
 
 Order for the first install, each playbook with `--check --diff` first:
 

@@ -134,7 +134,7 @@ uye_deploy_group_uyepress:
   workflow: deploy.yml
   images:
     - {key: server, repo: ghcr.io/uye-ltd/uyepress-server, project: uyepress, service: uyepress-server,
-       manifest: uyepress-server.yml, health: healthy}
+       manifest: uyepress-server.yml, template: true, health: healthy}
     - {key: client, repo: ghcr.io/uye-ltd/uyepress-client, project: uyepress, service: uyepress-client,
        manifest: uyepress-client.yml, health: healthy}
 
@@ -268,6 +268,11 @@ uye_deploy_uyepress_managed_env:
   UYEPRESS_PUBLIC_BASE_URL: https://press.uye.rocks
   UYEPRESS_ALLOWED_HOSTS: '["press.uye.rocks","uyepress-server","localhost","127.0.0.1"]'
   UYEPRESS_DATA_DIR: /data
+# Only with uye_deploy_uyepress_keycloak_login. The values are those of Lexikon and uye-gate; the audience and
+# the client are defaults of the server. An image that does not know the names ignores them.
+uye_deploy_uyepress_keycloak_env:
+  UYEPRESS_KEYCLOAK__ISSUER: https://auth.uye.rocks/realms/uye
+  UYEPRESS_KEYCLOAK__INTERNAL_URL: http://keycloak:8080/realms/uye
 # Keys the operator's uyepress_app_env may not set.
 uye_deploy_uyepress_reserved_keys:
   - UYEPRESS_ENVIRONMENT
@@ -278,6 +283,8 @@ uye_deploy_uyepress_reserved_keys:
   - UYEPRESS_DATA_DIR
   - UYEPRESS_AUTH__SESSION_SECRET
   - UYEPRESS_AUTH__ADMIN_PASSWORD_HASH
+  - UYEPRESS_KEYCLOAK__ISSUER
+  - UYEPRESS_KEYCLOAK__INTERNAL_URL
 
 # Keycloak secret files (tasks/keycloak.yml). files/uye-keycloak-sync reads keycloak-config.env.
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env
@@ -322,6 +329,15 @@ uye_deploy_uye_gate_managed_env:
   APP_SITES__LEXIKON__CLIENT_SECRET: "{{ uye_deploy_uye_gate_lexikon_secret }}"
   # The port is bound to loopback, so only infra-edge reaches it.
   FORWARDED_ALLOW_IPS: "*"
+# The second site, only with uye_deploy_uyepress_keycloak_login. A login needs a second factor (level 2).
+# The body limit is the 30 MiB of infra-edge: a cover may have 25 MiB.
+uye_deploy_uye_gate_uyepress_env:
+  APP_SITES__UYEPRESS__HOST: press.uye.rocks
+  APP_SITES__UYEPRESS__UPSTREAM: http://uyepress-server:8010
+  APP_SITES__UYEPRESS__CLIENT_ID: uyepress
+  APP_SITES__UYEPRESS__CLIENT_SECRET: "{{ uye_deploy_uye_gate_uyepress_secret }}"
+  APP_SITES__UYEPRESS__ACR_VALUES: "2"
+  APP_SITES__UYEPRESS__MAX_BODY_BYTES: "31457280"
 
 # filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml.
 uye_deploy_filebrowser_database_dir: /var/lib/filebrowser/database

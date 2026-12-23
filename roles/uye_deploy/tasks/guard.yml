@@ -1,7 +1,7 @@
 ---
 # A playbook run from an outdated checkout does not know the newer release groups and would drop
-# them from targets.json: their containers keep running, but are no longer updated. Runs before the
-# role changes anything on the server.
+# them from targets.json: their containers keep running, but are no longer updated. In the same way it
+# would switch the Keycloak login of uyepress off. Runs before the role changes anything on the server.
 - name: Look for installed release groups
   ansible.builtin.stat:
     path: /etc/uye-deploy/targets.json
@@ -15,14 +15,25 @@
         src: /etc/uye-deploy/targets.json
       register: uye_deploy_installed_content
 
-    - name: Find release groups that this run would drop
+    # It has no release group of its own; the site of the gate shows that it is on.
+    - name: Look for the Keycloak login of uyepress
+      ansible.builtin.command:
+        argv: [grep, -q, ^APP_SITES__UYEPRESS__, "{{ uye_deploy_uye_gate_env_path }}"]
+      register: uye_deploy_installed_uyepress_login
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Find what this run would drop
       ansible.builtin.set_fact:
         uye_deploy_dropped_groups: >-
-          {{ (uye_deploy_installed_content.content | b64decode | from_json).groups | map(attribute='name')
-             | reject('in', uye_deploy_active_groups | map(attribute='name') | list)
+          {{ ((uye_deploy_installed_content.content | b64decode | from_json).groups | map(attribute='name') | list
+              + ((uye_deploy_installed_uyepress_login.rc == 0) | ternary(['uyepress-keycloak-login'], [])))
+             | reject('in', uye_deploy_active_groups | map(attribute='name') | list
+                            + ((uye_deploy_uyepress_keycloak_login | bool) | ternary(['uyepress-keycloak-login'], [])))
              | reject('in', uye_deploy_remove_groups.split(',')) | list }}
 
-    - name: Stop when a release group would be dropped
+    - name: Stop when something would be dropped
       when: uye_deploy_dropped_groups | length > 0
       block:
         - name: Check that the executor timer is enabled
@@ -40,9 +51,9 @@
             state: started
           when: uye_deploy_timer_unit.rc == 0
 
-        - name: Refuse to drop installed release groups
+        - name: Refuse to drop what is installed
           ansible.builtin.fail:
             msg: >-
-              This run would drop {{ uye_deploy_dropped_groups | join(', ') }} from targets.json.
-              Update this checkout to origin/main and check the uye_deploy_*_enabled flags in host_vars.
-              To remove a group on purpose, add -e uye_deploy_remove_groups={{ uye_deploy_dropped_groups | join(',') }}
+              This run would drop {{ uye_deploy_dropped_groups | join(', ') }}.
+              Update this checkout to origin/main and check the uye_deploy_* flags in host_vars.
+              To remove it on purpose, add -e uye_deploy_remove_groups={{ uye_deploy_dropped_groups | join(',') }}

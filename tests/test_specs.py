@@ -1,5 +1,6 @@
 """Reject privilege and mutable checkout regressions in Ansible-owned Compose specs."""
 import base64
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -109,6 +110,17 @@ def render_backup(offsite):
     return env.from_string((TEMPLATES / 'postgres-backup.yml.j2').read_text()).render(**values)
 
 
+def render_uyepress(login):
+    """uyepress-server.yml as Ansible renders it: with trim_blocks."""
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True)
+    env.filters['bool'] = bool
+    return env.from_string((TEMPLATES / 'uyepress-server.yml.j2').read_text()).render(uye_deploy_uyepress_keycloak_login=login)
+
+
+def task_named(path, name):
+    return next(task for task in yaml.safe_load((ROLE / path).read_text()) if task['name'] == name)
+
+
 def compose_config(project, path):
     result = subprocess.run(
         ['docker', 'compose', '--project-name', project, '-f', str(path),
@@ -136,6 +148,10 @@ class TrustedSpecsTest(unittest.TestCase):
         if filename == 'postgres-backup.yml':
             path = self.rendered / filename
             path.write_text(render_backup(offsite=False))
+            return path
+        if filename == 'uyepress-server.yml':
+            path = self.rendered / filename
+            path.write_text(render_uyepress(login=False))
             return path
         if filename == 'pgbouncer.yml':
             path = self.rendered / filename
@@ -333,7 +349,7 @@ networks:
     def test_uyepress_server_is_unpublished_and_client_publishes_loopback_only(self):
         internal = {r['name']: r.get('internal') for r in yaml.safe_load((ROLE / 'vars/main.yml').read_text())
                     ['uye_deploy_networks']}
-        server_cfg = compose_config('uyepress', COMPOSE / 'uyepress-server.yml')
+        server_cfg = compose_config('uyepress', self.manifest('uyepress-server.yml'))
         server = server_cfg['services']['uyepress-server']
         self.assertNotIn('ports', server)
         self.assertEqual(server['env_file'][0]['path'] if isinstance(server['env_file'][0], dict)
@@ -356,6 +372,81 @@ networks:
         self.assertEqual([n for n in server_nets if not internal[n] and n != 'postgres-net'], ['uyepress-egress'])
         self.assertEqual([n for n in client_nets if not internal[n]], ['uyepress-public'])
         self.assertFalse(server_nets & {'uyepress-public'})
+
+    def test_uyepress_server_without_the_keycloak_login_is_not_recreated(self):
+        """The text the server had before the login existed; any other text restarts the container."""
+        self.assertEqual(hashlib.sha256(render_uyepress(login=False).encode()).hexdigest(),
+                         '2b27b9f39aa3abee6082946f33023470abd8a0da8b6f2ee1c30e81835f63cb0c')
+
+    def test_uyepress_server_with_the_keycloak_login_only_joins_two_internal_networks(self):
+        catalog = {r['name']: r for r in VARS['uye_deploy_networks']}
+        path = self.rendered / 'uyepress-server.yml'
+        path.write_text(render_uyepress(login=True))
+        config = compose_config('uyepress', path)
+        plain = compose_config('uyepress', self.manifest('uyepress-server.yml'))
+        added = {config['networks'][n]['name'] for n in set(config['networks']) - set(plain['networks'])}
+        self.assertEqual(added, {'auth-net', 'gate-net'})
+        self.assertTrue(all(catalog[name]['internal'] for name in added))
+        service, before = config['services']['uyepress-server'], plain['services']['uyepress-server']
+        self.assertEqual(set(service.pop('networks')) - set(before.pop('networks')), {'auth', 'gate'})
+        self.assertEqual(service, before)
+        # The groups that own the networks, and the gate itself.
+        required = task_named('tasks/uyepress.yml', 'Require what the Keycloak login of uyepress needs')
+        self.assertEqual(required['when'], 'uye_deploy_uyepress_keycloak_login | bool')
+        self.assertEqual({catalog[name]['owner'] for name in added}, {'infra-keycloak', 'lexikon'})
+        self.assertEqual(set(required['ansible.builtin.assert']['that']),
+                         {f'uye_deploy_{group}_enabled | bool' for group in ('keycloak', 'uye_gate', 'lexikon')})
+
+    def test_the_keycloak_login_of_uyepress_is_off_by_default(self):
+        self.assertIs(DEFAULTS['uye_deploy_uyepress_keycloak_login'], False)
+
+    def test_uye_gate_gets_the_whole_site_uyepress_or_nothing(self):
+        """An incomplete site stops the gate, and Lexikon with it."""
+        site = VARS['uye_deploy_uye_gate_uyepress_env']
+        self.assertEqual({name.removeprefix('APP_SITES__UYEPRESS__'): value for name, value in site.items()}, {
+            'HOST': 'press.uye.rocks', 'UPSTREAM': 'http://uyepress-server:8010', 'CLIENT_ID': 'uyepress',
+            'CLIENT_SECRET': '{{ uye_deploy_uye_gate_uyepress_secret }}', 'ACR_VALUES': '2',
+            'MAX_BODY_BYTES': str(30 * 1024 ** 2)})
+        self.assertFalse([name for name in VARS['uye_deploy_uye_gate_managed_env'] if 'UYEPRESS' in name])
+        server = compose_config('uyepress', self.manifest('uyepress-server.yml'))['services']['uyepress-server']
+        self.assertIn(':8010/', json.dumps(server['healthcheck']))
+        # The realm is that of the gate.
+        backend, gate = VARS['uye_deploy_uyepress_keycloak_env'], VARS['uye_deploy_uye_gate_managed_env']
+        self.assertEqual(backend, {f'UYEPRESS_KEYCLOAK__{name}': gate[f'APP_KEYCLOAK__{name}'] for name in ('ISSUER', 'INTERNAL_URL')})
+        self.assertLessEqual(set(backend), set(VARS['uye_deploy_uyepress_reserved_keys']))
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
+        for path, name, variable in (('tasks/uye-gate.yml', 'Set or remove the site uyepress', 'uye_deploy_uye_gate_uyepress_env'),
+                                     ('tasks/uyepress.yml', 'Set or remove the Keycloak settings of uyepress', 'uye_deploy_uyepress_keycloak_env')):
+            with self.subTest(path):
+                task = task_named(path, name)
+                self.assertTrue(task['no_log'])
+                block = task['ansible.builtin.blockinfile']
+                self.assertEqual(env.from_string(block['block']).render({variable: {'A': '1', 'B': 'x y'}}), "A='1'\nB='x y'\n")
+                self.assertEqual((block['state'], block['mode']),
+                                 ("{{ (uye_deploy_uyepress_keycloak_login | bool) | ternary('present', 'absent') }}", '0600'))
+
+    def test_uye_gate_is_not_changed_without_the_secret_of_uyepress(self):
+        facts = task_named('tasks/uye-gate.yml', 'Check that every uye-gate secret is present')['ansible.builtin.set_fact']
+        env = jinja2.Environment()
+        env.filters['bool'] = bool
+        complete = env.compile_expression(facts['uye_deploy_uye_gate_complete'].strip()[2:-2])
+        base = {f'uye_deploy_uye_gate_{name}': 'a' * 64 for name in ('owner_password', 'app_password', 'lexikon_secret')}
+        for login, secret, expected in ((False, '', True), (True, '', False), (True, 'b' * 64, True)):
+            with self.subTest((login, secret)):
+                self.assertIs(complete(**base, uye_deploy_uyepress_keycloak_login=login, uye_deploy_uye_gate_uyepress_secret=secret), expected)
+        names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/uye-gate.yml').read_text())]
+        self.assertLess(names.index('Require the uye-gate Postgres tenant and the client secrets'), names.index('Set or remove the site uyepress'))
+
+    def test_one_run_installs_the_hook_then_the_secret_then_the_server_then_the_gate(self):
+        """An older hook refuses the new secret, and the gate needs the secret and should find its backend."""
+        names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]
+        steps = ['Install executor code and root-owned helpers', 'Create or verify declared Docker volumes and networks',
+                 'Install Keycloak secrets when enabled', 'Install uyepress server environment when enabled',
+                 'Install uye-gate environment when enabled', 'Validate installed Compose manifests']
+        self.assertEqual(sorted(steps, key=names.index), steps)
+        recreated = [task for task in yaml.safe_load((ROLE / 'tasks/uyepress.yml').read_text())
+                     if task.get('ansible.builtin.include_tasks') == 'recreate.yml']
+        self.assertEqual(len(recreated), 1)
 
     def test_proxy_service_is_loopback_only_and_consumers_have_no_egress(self):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
@@ -724,6 +815,10 @@ class RecreateTest(unittest.TestCase):
         running = backup.replace('__UYE_VERIFIED_IMAGE__', 'ghcr.io/uye-ltd/pg-backup@sha256:' + 'a' * 64)
         self.assertFalse(needed(running, uye_deploy_recreate_text=backup.rstrip()))
         self.assertTrue(needed(running, uye_deploy_recreate_text=render_backup(offsite=True).rstrip()))
+        # The networks of the Keycloak login must not wait for the next release of uyepress.
+        running = render_uyepress(login=False).replace('__UYE_VERIFIED_IMAGE__', 'ghcr.io/uye-ltd/uyepress-server@sha256:' + 'a' * 64)
+        self.assertFalse(needed(running, uye_deploy_recreate_text=render_uyepress(login=False).rstrip()))
+        self.assertTrue(needed(running, uye_deploy_recreate_text=render_uyepress(login=True).rstrip()))
 
 
 class TargetsTemplateTest(unittest.TestCase):
@@ -801,16 +896,30 @@ class TargetsTemplateTest(unittest.TestCase):
         env.filters.update(b64decode=lambda value: base64.b64decode(value).decode(), from_json=json.loads)
         env.tests['in'] = lambda value, items: value in items
 
-        def dropped(installed, active, remove=''):
+        env.filters.update(bool=bool, ternary=lambda value, yes, no: yes if value else no)
+
+        def dropped(installed, active, remove='', login=False, wanted=False):
             content = json.dumps({'groups': [{'name': name} for name in installed]}).encode()
             return env.compile_expression(expression)(
                 uye_deploy_installed_content={'content': base64.b64encode(content).decode()},
-                uye_deploy_active_groups=[{'name': name} for name in active], uye_deploy_remove_groups=remove)
+                uye_deploy_active_groups=[{'name': name} for name in active], uye_deploy_remove_groups=remove,
+                uye_deploy_installed_uyepress_login={'rc': 0 if login else 1}, uye_deploy_uyepress_keycloak_login=wanted)
 
         self.assertEqual(dropped(['infra-edge', 'shm', 'plex-hub'], ['infra-edge']), ['shm', 'plex-hub'])
         self.assertEqual(dropped(['infra-edge'], ['infra-edge', 'plex-hub']), [])
         self.assertEqual(dropped(['infra-edge', 'shm', 'plex-hub'], ['infra-edge'], 'plex-hub'), ['shm'])
         self.assertEqual(dropped(['infra-edge', 'shm', 'plex-hub'], ['infra-edge'], 'shm,plex-hub'), [])
+        # The Keycloak login of uyepress: a run without the flag would take it away.
+        name = 'uyepress-keycloak-login'
+        self.assertEqual(dropped(['infra-edge', 'shm'], ['infra-edge'], login=True), ['shm', name])
+        self.assertEqual(dropped(['infra-edge'], ['infra-edge'], login=True, wanted=True), [])
+        self.assertEqual(dropped(['infra-edge'], ['infra-edge'], login=False, wanted=True), [])
+        self.assertEqual(dropped(['infra-edge'], ['infra-edge'], name, login=True), [])
+        look = next(task for task in block if task['name'] == 'Look for the Keycloak login of uyepress')
+        self.assertEqual(look['ansible.builtin.command']['argv'],
+                         ['grep', '-q', '^APP_SITES__UYEPRESS__', '{{ uye_deploy_uye_gate_env_path }}'])
+        self.assertIs(look['check_mode'], False)
+        self.assertTrue(all(key.startswith('APP_SITES__UYEPRESS__') for key in VARS['uye_deploy_uye_gate_uyepress_env']))
 
     def test_disabled_groups_are_absent_and_vault_is_gone(self):
         targets = self.groups()

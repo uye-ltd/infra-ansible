@@ -11,6 +11,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,7 @@ SECRETS = {'KC_BOOTSTRAP_ADMIN_CLIENT_SECRET': '1' * 64, 'UYE_CONFIG_CLIENT_SECR
            'GRAFANA_CLIENT_SECRET': '3' * 64, 'LEXIKON_CLIENT_SECRET': '5' * 64}
 OPTIONAL = {'TURNSTILE_SITE_KEY': '0xSITE-key_1', 'TURNSTILE_SECRET_KEY': '0xSECRET-key_1',
             'GOOGLE_CLIENT_ID': '1-a.apps.googleusercontent.com', 'GOOGLE_CLIENT_SECRET': 'test-client_secret'}
+UYEPRESS = {'UYEPRESS_CLIENT_SECRET': '7' * 64}
 PERSON = ('first-admin', 'first-admin@example.com', 'temp "pass" $word')
 GUEST = 'new.person@example.com'
 
@@ -120,6 +122,29 @@ class HookTest(unittest.TestCase):
                 self.assertEqual({k: v for k, v in kwargs['env'].items() if k in OPTIONAL}, {k: OPTIONAL[k] for k in names})
                 self.assertFalse(set(OPTIONAL.values()) & set(argv))
                 self.assertEqual(self.hook(), 'unchanged\n')
+
+    def test_the_optional_secret_of_uyepress_reaches_the_job_when_it_exists(self):
+        self.hook()
+        self.assertNotIn('UYEPRESS_CLIENT_SECRET', self.calls[-2][1]['env'])
+        for others in ({}, OPTIONAL):
+            with self.subTest(others):
+                self.write_env(**UYEPRESS, **others)
+                self.assertEqual(self.hook(), 'bootstrap applied\n')
+                argv, kwargs = self.calls[-2]
+                self.assertEqual(kwargs['env']['UYEPRESS_CLIENT_SECRET'], '7' * 64)
+                self.assertNotIn('7' * 64, ' '.join(argv))
+                self.assertEqual(self.hook(), 'unchanged\n')
+        self.job = subprocess.CompletedProcess([], 1, 'keycloak-config: safe\nkeycloak-config: leak ' + '7' * 64 + '\n')
+        self.accept(DB)
+        with self.assertRaisesRegex(module.SyncError, 'last message: safe$'):
+            self.hook()
+
+    def test_a_malformed_secret_of_uyepress_never_runs_a_container(self):
+        for value in ('', '7' * 63, 'A' * 64, '0xSECRET-key_1'):
+            with self.subTest(value), self.assertRaisesRegex(module.SyncError, '^invalid value in job.env$'):
+                self.write_env(UYEPRESS_CLIENT_SECRET=value)
+                self.hook()
+        self.assertEqual(self.calls, [])
 
     def test_optional_keys_that_disappear_reach_the_job_as_absent(self):
         """The job itself decides whether it may run without them."""
@@ -318,12 +343,22 @@ class PlaybookTest(unittest.TestCase):
         others = json.dumps([task for task in play['tasks'] if task is not command[0]])
         self.assertEqual(re.findall(r'keycloak_invite_\w+[^"]*', others), ['keycloak_invite_email | length > 0'])
 
-    def test_config_job_and_uye_gate_get_the_same_lexikon_secret(self):
-        tasks = (ROOT / 'roles/uye_deploy/tasks/keycloak.yml').read_text()
-        seeded = re.search(r'uye_deploy_secret_env_keys: \[(.*)\]', tasks)[1].split(', ')
-        self.assertEqual({module.ID_KEY, 'GRAFANA_CLIENT_SECRET', *seeded}, {module.ID_KEY, *module.SECRET_KEYS})
+    def test_config_job_and_uye_gate_get_the_same_client_secrets(self):
+        tasks = yaml.safe_load((ROOT / 'roles/uye_deploy/tasks/keycloak.yml').read_text())
+        expression = next(task for task in tasks if task.get('ansible.builtin.include_tasks') == 'seed-env.yml')['vars'][
+            'uye_deploy_secret_env_keys'].strip()[2:-2]
+        env = jinja2.Environment()
+        env.filters.update(bool=bool, ternary=lambda value, yes, no: yes if value else no)
+        for login, optional in ((False, ()), (True, module.OPTIONAL_SECRET_KEYS)):
+            with self.subTest(login=login):
+                seeded = env.compile_expression(expression)(uye_deploy_uyepress_keycloak_login=login)
+                self.assertEqual({'GRAFANA_CLIENT_SECRET', *seeded}, {*module.SECRET_KEYS, *optional})
+        remove = next(task for task in tasks if task['name'] == 'Remove the client secret of uyepress while its Keycloak login is off')
+        self.assertEqual((remove['when'], remove['ansible.builtin.lineinfile']['regexp'], remove['ansible.builtin.lineinfile']['state']),
+                         ('not uye_deploy_uyepress_keycloak_login | bool', '^UYEPRESS_CLIENT_SECRET=', 'absent'))
         gate = (ROOT / 'roles/uye_deploy/tasks/uye-gate.yml').read_text()
-        self.assertIn('^LEXIKON_CLIENT_SECRET=([0-9a-f]{64})$', gate)
+        for name in ('LEXIKON_CLIENT_SECRET', *module.OPTIONAL_SECRET_KEYS):
+            self.assertIn(f'^{name}=([0-9a-f]{{64}})$', gate)
         self.assertIn('uye_deploy_keycloak_config_env_path', gate)
 
     def test_optional_keys_are_off_by_default_and_their_secrets_come_from_the_keychain(self):
