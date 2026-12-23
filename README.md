@@ -318,9 +318,10 @@ result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 
 **A changed manifest or environment.** The executor recreates a service only when its image changes.
 A playbook installs a new manifest under `/etc/uye-deploy/compose/`, but a running container keeps the
-old one until the next release. For uye-gate and the Lexikon backend `tasks/recreate.yml` closes this
-gap: when the manifest differs from the one the container was started with, or the environment file
-changed, any playbook with the role recreates the container with the same signed digest.
+old one until the next release. For uye-gate, the Lexikon backend and postgres-backup
+`tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
+with, or the environment file changed, any playbook with the role recreates the container with the same
+signed digest.
 
 **Secrets** live in `/etc/uye-deploy/secrets/` (root, 0600; the directory is 0710 for the
 Postgres tenant job group). Ansible generates each missing value once with
@@ -329,6 +330,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | File | Contents |
 |---|---|
 | `postgres-tenants.env`, `postgres-superuser` | Postgres superuser and tenant passwords |
+| `postgres-offsite/` | only with offsite copies: `access_key_id` and `secret_access_key` of the storage, copied from the Keychain of the control machine by `postgres.yml`, and `ca.pem` |
 | `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
@@ -363,6 +365,42 @@ To upgrade mongod to the accepted digest:
 ```bash
 ansible-playbook -i inventory/hosts.yml playbooks/mongodb.yml -e mongodb_upgrade=true
 ```
+
+### Offsite copies of the Postgres backups
+
+`postgres-backup` can send every complete backup run, encrypted, to an S3 storage of your own. It is off
+until its settings exist, and then this role neither changes the manifest nor restarts the container.
+[infra-postgres, "Offsite copies"](https://github.com/uye-ltd/infra-postgres/blob/main/docs/offsite-backup.md)
+says how to make the key pair and the storage, how to restore, and which secrets of this server a restore
+needs besides the copy.
+
+To connect a storage:
+
+1. Make the `age` key pair and the bucket with its write-only key as described there.
+2. Put the public values into `host_vars`:
+
+   ```yaml
+   uye_deploy_postgres_offsite_endpoint: https://s3.example.org   # HTTPS only, port optional
+   uye_deploy_postgres_offsite_bucket: postgres-backups
+   uye_deploy_postgres_offsite_age_recipient: age1pq1...
+   # Optional: _region (us-east-1), _prefix (postgres), _ca (PEM certificate of a private CA)
+   ```
+3. Store the write-only key in the login Keychain of the control machine. Each command asks for the value,
+   twice, and shows nothing; `-w` must stay the last option:
+
+   ```bash
+   security add-generic-password -U -a uye-postgres -s uye-postgres-offsite-access-key -w
+   security add-generic-password -U -a uye-postgres -s uye-postgres-offsite-secret-key -w
+   ```
+4. Run `postgres.yml` (`--check --diff` first). It recreates only `postgres-backup`, takes a backup, sends
+   it together with the local runs of the last 14 days and fails if the storage refuses them.
+
+After that the container sends each run within the hour and tries again every hour. Wrong settings stop the
+playbook; Postgres and the local backups go on. To rotate the key, repeat step 3 and run `postgres.yml`. To
+switch the copies off, empty the values and run it again; this also removes the key from the server.
+
+An infra-postgres image without this feature ignores the settings, and an image with it does nothing without
+them, so the two releases can come in any order. Set the values only when both are installed.
 
 ### Keycloak
 

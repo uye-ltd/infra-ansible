@@ -2,6 +2,11 @@
 # First install of the Postgres release group. The timer stays stopped until the
 # initial backup succeeds; later runs of uye-deploy.yml keep Postgres enabled
 # through inventory (uye_deploy_postgres_enabled).
+#
+# Offsite copies of the backups are optional. Their settings are in host_vars, their write-only key is
+# two passwords in the login Keychain of the control machine: the items
+# `uye-postgres-offsite-access-key` and `uye-postgres-offsite-secret-key`. macOS may ask for
+# permission. Without access to them the installed key stays. Never pass them with -e.
 - name: Install trusted Postgres release and provision tenants
   hosts: servers
   become: true
@@ -9,6 +14,40 @@
     uye_deploy_postgres_enabled: true
     uye_deploy_timer_enabled: false
   pre_tasks:
+    - name: Read the write-only key of the offsite storage from the Keychain
+      ansible.builtin.command:
+        argv: [security, find-generic-password, -s, "{{ item }}", -w]
+      loop: [uye-postgres-offsite-access-key, uye-postgres-offsite-secret-key]
+      when: uye_deploy_postgres_offsite_endpoint | default('') | length > 0
+      delegate_to: localhost
+      become: false
+      register: postgres_offsite_keychain
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    # A failed or skipped call has no output. Both parts or none: a mix of an old and a new key would fail.
+    - name: Use the key when both parts are readable
+      ansible.builtin.set_fact:
+        uye_deploy_postgres_offsite_access_key_id: "{{ postgres_offsite_keychain.results[0].stdout }}"
+        uye_deploy_postgres_offsite_secret_access_key: "{{ postgres_offsite_keychain.results[1].stdout }}"
+      when: postgres_offsite_keychain.results | map(attribute='rc', default=1) | list == [0, 0]
+      no_log: true
+
+    - name: Report where the key of the offsite storage comes from
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'offsite copies are off' if postgres_offsite_keychain.results[0] is skipped
+             else 'read from the Keychain' if postgres_offsite_keychain.results | map(attribute='rc', default=1) | list == [0, 0]
+             else 'no access to the Keychain items; the installed key is kept' }}
+
+    # A wrong setting must stop the play here, while the timer still runs.
+    - name: Check the settings of the offsite copies
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: postgres-offsite-check.yml
+
     - name: Stop executor timer before changing its Postgres target table
       ansible.builtin.systemd_service:
         name: uye-deploy.timer
@@ -59,3 +98,15 @@
         name: uye-deploy.timer
         state: started
         enabled: true
+
+    # The container sends every run by itself within the hour. Here the result is visible at once. The
+    # container may be sending already; then this waits for its lock.
+    - name: Send the backups to the offsite storage
+      ansible.builtin.command:
+        argv: [docker, exec, infra-postgres-postgres-backup-1, /offsite.sh]
+      register: postgres_offsite_copy
+      until: postgres_offsite_copy.rc == 0
+      retries: 3
+      delay: 20
+      changed_when: "'encrypted and stored' in postgres_offsite_copy.stdout"
+      when: uye_deploy_postgres_offsite | bool

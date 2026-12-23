@@ -81,6 +81,17 @@ CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
            'plex.yml': {'CHOWN', 'DAC_OVERRIDE', 'KILL', 'SETGID', 'SETUID'},
            'uyepress-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
 PID_HOST = {'alloy-node.yml'}
+# What tasks/postgres-offsite-check.yml accepts.
+OFFSITE = {
+    'uye_deploy_postgres_offsite': True,
+    'uye_deploy_postgres_offsite_endpoint': 'https://s3.example.org:8443',
+    'uye_deploy_postgres_offsite_bucket': 'postgres-backups',
+    'uye_deploy_postgres_offsite_region': '',
+    'uye_deploy_postgres_offsite_prefix': '',
+    'uye_deploy_postgres_offsite_age_recipient': 'age1pq1' + 'q' * 1952,
+}
+VARS = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
+DEFAULTS = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())
 GIDS = {'uye_deploy_docker_gid': '988', 'uye_deploy_journal_gid': '101'}
 MONGO_IMAGE = 'ghcr.io/uye-ltd/mongodb@sha256:' + 'a' * 64
 
@@ -89,6 +100,13 @@ def render(template, **values):
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
     env.filters['to_nice_json'] = lambda value, indent=4: json.dumps(value, indent=indent, sort_keys=True)
     return env.from_string(template.read_text()).render(ansible_managed='Ansible managed', **values)
+
+
+def render_backup(offsite):
+    """postgres-backup.yml as Ansible renders it: with trim_blocks."""
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True)
+    values = OFFSITE if offsite else {'uye_deploy_postgres_offsite': False}
+    return env.from_string((TEMPLATES / 'postgres-backup.yml.j2').read_text()).render(**values)
 
 
 def compose_config(project, path):
@@ -114,6 +132,10 @@ class TrustedSpecsTest(unittest.TestCase):
                 {'source': '/home/rwrotson/shm/data/shm-demo', 'target': '/app/data/shm-demo', 'read_only': False},
             ]
             path.write_text(render(TEMPLATES / 'shm-api.yml.j2', uye_deploy_shm_api_mounts=mounts))
+            return path
+        if filename == 'postgres-backup.yml':
+            path = self.rendered / filename
+            path.write_text(render_backup(offsite=False))
             return path
         if filename == 'pgbouncer.yml':
             path = self.rendered / filename
@@ -202,6 +224,64 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertEqual(service['group_add'], ['989'])
         self.assertEqual(service['volumes'][0]['target'], '/run/pgbouncer-auth')
         self.assertFalse(service['volumes'][0]['bind']['create_host_path'])
+
+    def test_postgres_backup_without_offsite_settings_is_not_recreated(self):
+        """The text the server had before offsite copies existed; any other text restarts the container."""
+        self.assertEqual(render_backup(offsite=False), '''services:
+  postgres-backup:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      BACKUP_CRON: "0 3 * * *"
+      RETENTION_DAYS: "14"
+      BACKUP_ON_START: "0"
+    volumes: [postgres-backups:/backups]
+    secrets:
+      - source: superuser_password
+        target: superuser_password
+        mode: "0400"
+    networks: [postgres-net]
+secrets:
+  superuser_password:
+    environment: POSTGRES_PASSWORD
+volumes:
+  postgres-backups:
+    external: true
+    name: infra-postgres_postgres-backups
+networks:
+  postgres-net:
+    external: true
+    name: postgres-net
+''')
+
+    def test_postgres_backup_with_offsite_settings(self):
+        path = self.rendered / 'postgres-backup.yml'
+        path.write_text(render_backup(offsite=True))
+        text = path.read_text()
+        self.assertEqual(text.count('__UYE_VERIFIED_IMAGE__'), 1)
+        self.assertNotIn('${', text)
+        config = compose_config('infra-postgres', path)
+        plain = compose_config('infra-postgres', self.manifest('postgres-backup.yml'))['services']['postgres-backup']
+        service = config['services']['postgres-backup']
+        added = {key: value for key, value in service['environment'].items() if key not in plain['environment']}
+        self.assertEqual(added, {
+            'OFFSITE_ENDPOINT': 'https://s3.example.org:8443', 'OFFSITE_BUCKET': 'postgres-backups',
+            'OFFSITE_REGION': '', 'OFFSITE_PREFIX': '',
+            'OFFSITE_AGE_RECIPIENT': OFFSITE['uye_deploy_postgres_offsite_age_recipient']})
+        self.assertEqual(service['secrets'], plain['secrets'])
+        # The key reaches the container only as a mounted file.
+        bind = [mount for mount in service['volumes'] if mount['type'] == 'bind']
+        self.assertEqual([(m['source'], m['target'], m['read_only']) for m in bind],
+                         [(VARS['uye_deploy_postgres_offsite_secrets_path'], '/run/secrets/offsite', True)])
+        self.assertEqual([m for m in service['volumes'] if m['type'] != 'bind'], plain['volumes'])
+        # Postgres publishes a loopback port, so its network has a way out; the metrics network has none.
+        self.assertEqual(set(service['networks']), {'postgres-net', 'telemetry-net'})
+        self.assertNotIn('ports', service)
+        self.assertEqual((service['expose'], service['labels']),
+                         (['9188'], {'uye.telemetry.scrape': 'true', 'uye.telemetry.port': '9188'}))
+        self.assertTrue(all(network['external'] for network in config['networks'].values()))
 
     def test_grafana_secrets_come_from_executor_environment(self):
         config = compose_config('infra-observability', COMPOSE / 'grafana.yml')
@@ -491,6 +571,77 @@ class MailCredentialsTest(unittest.TestCase):
                 self.assertNotRegex(path.read_text(), r'uye_mail_smtp_(login|key)')
 
 
+class PostgresOffsiteTest(unittest.TestCase):
+    """Settings of the offsite copies: tasks/postgres-offsite-check.yml and playbooks/postgres.yml."""
+    COMPLETE = {key: value for key, value in OFFSITE.items() if key != 'uye_deploy_postgres_offsite'}
+    KEY = {'uye_deploy_postgres_offsite_access_key_id': 'ci-access', 'uye_deploy_postgres_offsite_secret_access_key': 'ci/+=secret'}
+
+    def test_settings_are_all_or_none_and_well_formed(self):
+        prefix = 'uye_deploy_postgres_offsite_'
+        cases = [
+            ('off', {}, None),
+            ('off with a leftover key', self.KEY, None),
+            ('complete', {**self.COMPLETE, **self.KEY}, None),
+            ('no key anywhere', self.COMPLETE, 'the server has no key'),
+            ('half a key', {**self.COMPLETE, prefix + 'access_key_id': 'ci-access'}, 'must both be'),
+            ('key with a space', {**self.COMPLETE, **self.KEY, prefix + 'secret_access_key': 'ci secret'}, 'must both be'),
+            ('no telemetry', {**self.COMPLETE, **self.KEY, 'uye_deploy_telemetry_enabled': False}, 'telemetry group'),
+        ] + [
+            (f'{name}={value}', {**self.COMPLETE, **self.KEY, prefix + name: value}, 'Offsite copies need')
+            for name, value in (('endpoint', ''), ('endpoint', 'http://s3.example.org'), ('endpoint', 'https://s3.example.org/x'),
+                                ('bucket', ''), ('bucket', 'Ba'), ('region', 'a b'), ('prefix', '../x'), ('prefix', '${HOME}'),
+                                ('age_recipient', ''), ('age_recipient', 'age1' + 'q' * 58), ('ca', 'x'))]
+        with tempfile.TemporaryDirectory() as directory:
+            playbook = Path(directory) / 'check.yml'
+            playbook.write_text(yaml.safe_dump([{
+                'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+                'vars': {**{key: value for key, value in DEFAULTS.items() if key.startswith(prefix)},
+                         'uye_deploy_telemetry_enabled': True,
+                         'uye_deploy_postgres_offsite_secrets_path': directory + '/none'},
+                'tasks': [{'ansible.builtin.include_tasks': 'case.yml', 'loop': [case[1] for case in cases],
+                           'loop_control': {'index_var': 'number', 'label': '{{ number }}'}, 'vars': {
+                               key: "{{ item['%s'] | default(%r) }}" % (key, DEFAULTS.get(key, ''))
+                               for key in [*self.COMPLETE, *self.KEY, prefix + 'ca']} | {
+                               'uye_deploy_telemetry_enabled': "{{ item['uye_deploy_telemetry_enabled'] | default(true) }}"}}]}]))
+            (Path(directory) / 'case.yml').write_text(yaml.safe_dump([{
+                'block': [{'ansible.builtin.include_tasks': str(ROLE / 'tasks/postgres-offsite-check.yml')},
+                          {'ansible.builtin.copy': {'dest': directory + '/{{ number }}', 'mode': '0600',
+                                                    'content': 'ok {{ uye_deploy_postgres_offsite }}'}}],
+                'rescue': [{'ansible.builtin.copy': {'dest': directory + '/{{ number }}', 'mode': '0600',
+                                                     'content': '{{ ansible_failed_result.msg }}'}}]}]))
+            result = subprocess.run(['ansible-playbook', '-i', 'localhost,', str(playbook)], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for number, (name, settings, error) in enumerate(cases):
+                with self.subTest(name):
+                    got = (Path(directory) / str(number)).read_text()
+                    self.assertIn(error or f'ok {self.COMPLETE.items() <= settings.items()}', got)
+            for value in self.KEY.values():
+                self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_the_key_comes_from_the_keychain_and_stays_hidden(self):
+        play = yaml.safe_load((ROOT / 'playbooks/postgres.yml').read_text())[0]
+        names = [task['name'] for task in play['pre_tasks']]
+        read = play['pre_tasks'][0]
+        self.assertEqual(read['ansible.builtin.command']['argv'], ['security', 'find-generic-password', '-s', '{{ item }}', '-w'])
+        self.assertEqual((read['delegate_to'], read['become'], read['no_log']), ('localhost', False, True))
+        self.assertTrue(play['pre_tasks'][1]['no_log'])
+        self.assertLess(names.index('Check the settings of the offsite copies'),
+                        names.index('Stop executor timer before changing its Postgres target table'))
+        # A storage that is down must not leave the timer stopped.
+        names = [task['name'] for task in play['tasks']]
+        self.assertLess(names.index('Re-enable executor timer after backup succeeds'),
+                        names.index('Send the backups to the offsite storage'))
+        block = next(task['block'] for task in yaml.safe_load((ROLE / 'tasks/postgres-offsite.yml').read_text()) if 'block' in task)
+        store = next(task for task in block if task['name'] == 'Store the write-only key when supplied')
+        self.assertEqual((store['no_log'], store['diff'], store['vars']['ansible_pipelining']), (True, False, True))
+        self.assertEqual(store['ansible.builtin.lineinfile']['mode'], '0600')
+
+    def test_offsite_copies_are_off_by_default(self):
+        settings = {key: value for key, value in DEFAULTS.items() if key.startswith('uye_deploy_postgres_offsite')}
+        self.assertLessEqual({*self.COMPLETE, *self.KEY}, set(settings))
+        self.assertEqual(set(settings.values()), {''})
+
+
 class RecreateTest(unittest.TestCase):
     """tasks/recreate.yml applies a new manifest to the running digest."""
     DIGEST = 'ghcr.io/rwrotson/lexikon-backend@sha256:' + 'a' * 64
@@ -502,13 +653,13 @@ class RecreateTest(unittest.TestCase):
         self.rendered = self.root / 'rendered.yml'
         self.tasks = yaml.safe_load((ROLE / 'tasks/recreate.yml').read_text())
 
-    def script(self):
+    def script(self, secret=''):
         argv = next(t for t in self.tasks if 'ansible.builtin.command' in t)['ansible.builtin.command']['argv']
         self.assertEqual(argv[:4], ['flock', '-w', '900', '/var/lib/uye-deploy/lock'])
         docker = self.root / 'docker'
-        docker.write_text(f'#!/bin/sh\necho "$@" > {self.root}/argv\n')
+        docker.write_text(f'#!/bin/sh\necho "$@" > {self.root}/argv\necho "$POSTGRES_PASSWORD" > {self.root}/secret\n')
         docker.chmod(0o755)
-        return subprocess.run([*argv[4:7], 'sh', str(COMPOSE / 'lexikon-backend.yml'), str(self.rendered), 'lexikon', 'backend'],
+        return subprocess.run([*argv[4:7], 'sh', str(COMPOSE / 'lexikon-backend.yml'), str(self.rendered), 'lexikon', 'backend', secret],
                               env={'PATH': f'{self.root}:/usr/bin:/bin'}, capture_output=True, text=True)
 
     def test_the_running_digest_moves_into_the_new_manifest(self):
@@ -519,6 +670,25 @@ class RecreateTest(unittest.TestCase):
                          (COMPOSE / 'lexikon-backend.yml').read_text().replace('__UYE_VERIFIED_IMAGE__', self.DIGEST))
         self.assertEqual(self.rendered.stat().st_mode & 0o777, 0o600)
         self.assertIn('--pull never', (self.root / 'argv').read_text())
+
+    def test_a_compose_secret_reaches_only_the_environment(self):
+        """Without it Compose would start postgres-backup with no superuser password."""
+        before = f'services:\n  backend:\n    image: {self.DIGEST}\n'
+        self.rendered.write_text(before)
+        path = self.root / 'postgres-superuser'
+        for content in (None, ''):
+            if content is not None:
+                path.write_text(content)
+            self.assertNotEqual(self.script(f'POSTGRES_PASSWORD={path}').returncode, 0)
+            self.assertEqual(self.rendered.read_text(), before)
+        path.write_text('a' * 64 + '\n')
+        self.assertEqual(self.script(f'POSTGRES_PASSWORD={path}').returncode, 0)
+        self.assertEqual((self.root / 'secret').read_text(), 'a' * 64 + '\n')
+        self.assertNotIn('a' * 64, (self.root / 'argv').read_text())
+        tasks = yaml.safe_load((ROLE / 'tasks/postgres-offsite.yml').read_text())
+        given = next(t['vars'] for t in tasks if t.get('ansible.builtin.include_tasks') == 'recreate.yml')
+        declared = next(i for i in VARS['uye_deploy_group_postgres']['images'] if i['key'] == 'pg-backup')['secrets']
+        self.assertEqual([given['uye_deploy_recreate_secret']], ['='.join(pair) for pair in declared.items()])
 
     def test_nothing_starts_without_a_signed_digest(self):
         before = 'services:\n  backend:\n    image: ghcr.io/rwrotson/lexikon-backend:latest\n'
@@ -537,18 +707,23 @@ class RecreateTest(unittest.TestCase):
         env.filters.update(b64decode=lambda value: base64.b64decode(value).decode(), bool=bool,
                            regex_replace=lambda value, pattern, new: re.sub(pattern, new, value))
 
-        def needed(text, env_changed=False, exists=True):
+        def needed(text, env_changed=False, exists=True, **template):
             return env.compile_expression(expression)(
                 uye_deploy_recreate_stat={'stat': {'exists': exists}}, uye_deploy_recreate_env_changed=env_changed,
                 uye_deploy_recreate_raw={'content': base64.b64encode(text.encode()).decode()},
                 uye_deploy_recreate_manifest='lexikon-backend.yml',
-                lookup=lambda _, path: (ROLE / 'files' / path).read_text().rstrip())
+                lookup=lambda _, path: (ROLE / 'files' / path).read_text().rstrip(), **template)
 
         current = manifest.replace('__UYE_VERIFIED_IMAGE__', self.DIGEST)
         self.assertFalse(needed(current))
         self.assertTrue(needed(current, env_changed=True))
         self.assertTrue(needed(current.replace('aliases: [lexikon-api]', 'aliases: []')))
         self.assertFalse(needed(current, env_changed=True, exists=False))
+        # A template has no file under files/compose; its text comes from the caller.
+        backup = render_backup(offsite=False)
+        running = backup.replace('__UYE_VERIFIED_IMAGE__', 'ghcr.io/uye-ltd/pg-backup@sha256:' + 'a' * 64)
+        self.assertFalse(needed(running, uye_deploy_recreate_text=backup.rstrip()))
+        self.assertTrue(needed(running, uye_deploy_recreate_text=render_backup(offsite=True).rstrip()))
 
 
 class TargetsTemplateTest(unittest.TestCase):

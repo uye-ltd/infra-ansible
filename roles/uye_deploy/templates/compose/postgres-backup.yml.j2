@@ -1,0 +1,62 @@
+{# Without offsite settings the output must not change: tasks/recreate.yml would restart the container. #}
+services:
+  postgres-backup:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      BACKUP_CRON: "0 3 * * *"
+      RETENTION_DAYS: "14"
+      BACKUP_ON_START: "0"
+{% if uye_deploy_postgres_offsite %}
+      # Encrypted copies in an S3 storage: infra-postgres docs/offsite-backup.md.
+      OFFSITE_ENDPOINT: {{ uye_deploy_postgres_offsite_endpoint | tojson }}
+      OFFSITE_BUCKET: {{ uye_deploy_postgres_offsite_bucket | tojson }}
+      OFFSITE_REGION: {{ uye_deploy_postgres_offsite_region | tojson }}
+      OFFSITE_PREFIX: {{ uye_deploy_postgres_offsite_prefix | tojson }}
+      OFFSITE_AGE_RECIPIENT: {{ uye_deploy_postgres_offsite_age_recipient | tojson }}
+    # Age of the newest copy.
+    expose: ["9188"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "9188"
+    volumes:
+      - postgres-backups:/backups
+      # The write-only key, written by tasks/postgres-offsite.yml. A directory, so a replaced file is
+      # visible.
+      - type: bind
+        source: /etc/uye-deploy/secrets/postgres-offsite
+        target: /run/secrets/offsite
+        read_only: true
+        bind:
+          create_host_path: false
+{% else %}
+    volumes: [postgres-backups:/backups]
+{% endif %}
+    secrets:
+      - source: superuser_password
+        target: superuser_password
+        mode: "0400"
+{% if uye_deploy_postgres_offsite %}
+    # postgres-net is not internal, so the storage is reachable without another network.
+    networks: [postgres-net, telemetry-net]
+{% else %}
+    networks: [postgres-net]
+{% endif %}
+secrets:
+  superuser_password:
+    environment: POSTGRES_PASSWORD
+volumes:
+  postgres-backups:
+    external: true
+    name: infra-postgres_postgres-backups
+networks:
+  postgres-net:
+    external: true
+    name: postgres-net
+{% if uye_deploy_postgres_offsite %}
+  telemetry-net:
+    external: true
+    name: telemetry-net
+{% endif %}

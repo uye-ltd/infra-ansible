@@ -218,3 +218,6 @@
     argv: [docker, exec, infra-postgres-pgbouncer-1, /usr/local/bin/check-tenants, --reload]
   changed_when: false
   when: not ansible_check_mode and uye_deploy_postgres_pgbouncer_runtime_enabled | bool
+
+- name: Install the backup manifest and the optional offsite copies
+  ansible.builtin.include_tasks: postgres-offsite.yml

@@ -3,6 +3,17 @@ uye_deploy_github_org: ""
 uye_deploy_postgres_enabled: false
 uye_deploy_postgres_pgbouncer_runtime_enabled: false
 uye_deploy_postgres_runtime_endpoint: "{{ (uye_deploy_postgres_pgbouncer_runtime_enabled | bool) | ternary('pgbouncer:6432', 'postgres:5432') }}"
+# Encrypted offsite copies of the Postgres backups; see the README. Off while all of these are empty.
+uye_deploy_postgres_offsite_endpoint: ""
+uye_deploy_postgres_offsite_bucket: ""
+uye_deploy_postgres_offsite_region: ""
+uye_deploy_postgres_offsite_prefix: ""
+uye_deploy_postgres_offsite_age_recipient: ""
+# PEM certificate of a private CA, only for a storage that has no public certificate.
+uye_deploy_postgres_offsite_ca: ""
+# Set only by playbooks/postgres.yml, from the control machine's Keychain.
+uye_deploy_postgres_offsite_access_key_id: ""
+uye_deploy_postgres_offsite_secret_access_key: ""
 uye_deploy_keycloak_enabled: false
 uye_deploy_uye_mail_enabled: false
 uye_deploy_observability_enabled: false

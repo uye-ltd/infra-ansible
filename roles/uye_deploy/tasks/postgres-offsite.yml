@@ -1,0 +1,75 @@
+---
+# Manifest of postgres-backup and, when they are set up, the inputs of its offsite copies: the settings
+# go into the manifest, the write-only key into root 0600 files that are mounted into the container.
+# Only playbooks/postgres.yml has the key; every other run keeps the installed one.
+- name: Check the offsite settings before installing them
+  ansible.builtin.include_tasks: postgres-offsite-check.yml
+
+- name: Install the inputs of the offsite copies
+  when: uye_deploy_postgres_offsite | bool
+  block:
+    - name: Create the directory of the write-only key
+      ansible.builtin.file:
+        path: "{{ uye_deploy_postgres_offsite_secrets_path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    # With pipelining the module arguments travel over SSH stdin and are not written to a temporary
+    # file. The regexp matches the only line. offsite.sh reads the files at every copy.
+    - name: Store the write-only key when supplied
+      ansible.builtin.lineinfile:
+        path: "{{ uye_deploy_postgres_offsite_secrets_path }}/{{ item }}"
+        regexp: '^'
+        line: "{{ lookup('vars', 'uye_deploy_postgres_offsite_' ~ item) }}"
+        owner: root
+        group: root
+        mode: '0600'
+        create: true
+      loop: [access_key_id, secret_access_key]
+      vars:
+        ansible_pipelining: true
+      when: uye_deploy_postgres_offsite_supplied | bool
+      diff: false
+      no_log: true
+
+    - name: Install the certificate of a private CA
+      ansible.builtin.copy:
+        content: "{{ uye_deploy_postgres_offsite_ca | trim }}\n"
+        dest: "{{ uye_deploy_postgres_offsite_secrets_path }}/ca.pem"
+        owner: root
+        group: root
+        mode: '0600'
+      when: uye_deploy_postgres_offsite_ca | length > 0
+
+    - name: Remove the certificate of a private CA that is no longer set
+      ansible.builtin.file:
+        path: "{{ uye_deploy_postgres_offsite_secrets_path }}/ca.pem"
+        state: absent
+      when: uye_deploy_postgres_offsite_ca | length == 0
+
+- name: Render trusted postgres-backup Compose manifest
+  ansible.builtin.template:
+    src: compose/postgres-backup.yml.j2
+    dest: /etc/uye-deploy/compose/postgres-backup.yml
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Recreate the deployed postgres-backup when needed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: infra-postgres
+    uye_deploy_recreate_service: postgres-backup
+    uye_deploy_recreate_manifest: postgres-backup.yml
+    uye_deploy_recreate_text: "{{ lookup('ansible.builtin.template', 'compose/postgres-backup.yml.j2') }}"
+    uye_deploy_recreate_secret: POSTGRES_PASSWORD=/etc/uye-deploy/secrets/postgres-superuser
+    uye_deploy_recreate_env_changed: false
+
+# After the container that had it mounted is gone.
+- name: Remove the write-only key when offsite copies are off
+  ansible.builtin.file:
+    path: "{{ uye_deploy_postgres_offsite_secrets_path }}"
+    state: absent
+  when: not uye_deploy_postgres_offsite | bool
