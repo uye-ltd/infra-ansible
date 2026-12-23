@@ -4,8 +4,8 @@
 # Repeating it is safe: an existing password stays, and the mail goes out again only to someone who
 # has not finished.
 #
-# The prompts are the only way in: the values are never in git, on a command line, in a log or in a
-# file on the server. Do not pass them with -e.
+# The prompt is the only way in: the address is never in git, on a command line, in a log or in a
+# file on the server. Do not pass it with -e.
 - name: Invite a user
   hosts: servers
   become: true
@@ -16,16 +16,6 @@
       private: false
       default: ""
       unsafe: true
-    - name: keycloak_invite_first_name
-      prompt: "First name (empty: the link in the mail asks for it)"
-      private: false
-      default: ""
-      unsafe: true
-    - name: keycloak_invite_last_name
-      prompt: "Last name (empty: the link in the mail asks for it)"
-      private: false
-      default: ""
-      unsafe: true
   tasks:
     - name: Require an email
       ansible.builtin.assert:
@@ -33,14 +23,14 @@
         fail_msg: No email was entered. Run this playbook in a terminal and answer the question.
         quiet: true
 
-    # Module arguments go over SSH stdin instead of a temporary file. The helper reads the values
+    # Module arguments go over SSH stdin instead of a temporary file. The helper reads the address
     # from stdin and runs the accepted keycloak-config digest. It holds the executor lock, because
     # only one configuration job may run.
     - name: Create the user, grant access and send the mail
       ansible.builtin.command:
         argv: [flock, -w, '600', /var/lib/uye-deploy/lock,
                /usr/local/libexec/uye-keycloak-sync, invite]
-        stdin: "{{ keycloak_invite_email }}\n{{ keycloak_invite_first_name }}\n{{ keycloak_invite_last_name }}"
+        stdin: "{{ keycloak_invite_email }}"
       vars:
         ansible_pipelining: true
       register: keycloak_invite

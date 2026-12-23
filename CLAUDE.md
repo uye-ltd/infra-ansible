@@ -38,7 +38,7 @@ ansible-lint playbooks/<name>.yml
 | `uye-deploy.yml` | uye_deploy | Install/update the signed release executor; timer and release-group state come from `host_vars` (`uye_deploy_timer_enabled`, `uye_deploy_{postgres,uye_mail,keycloak,observability,telemetry,mongodb,rabbitmq,uyepress,proxy_service,uye_gate,filebrowser}_enabled`) |
 | `postgres.yml` | uye_deploy | First Postgres install: secrets, signed release, tenant provision, initial backup |
 | `keycloak.yml` | uye_deploy | Checks the published images, networks, secrets, tenant provision, signed infra-keycloak release; executor hook `uye-keycloak-sync` applies the realms; then prompts for the first administrator (never pass it with `-e`). Run after `postgres.yml` with the keycloak tenant merged |
-| `keycloak-invite.yml` | _(none)_ | Prompts for an email and runs `uye-keycloak-sync invite`: user in the realm `uye`, access to Lexikon, invitation mail. Needs a terminal; never pass the values with `-e` |
+| `keycloak-invite.yml` | _(none)_ | Prompts for an email and runs `uye-keycloak-sync invite`: user in the realm `uye`, access to Lexikon, invitation mail. Needs a terminal; never pass the address with `-e` |
 | `uye-mail.yml` | uye_deploy | Checks the published image, networks, volume, Brevo credentials from the control machine's Keychain (item `uye-mail-brevo-smtp`), signed uye-mail release. Run before merging an infra-keycloak release that needs mail |
 | `observability.yml` | uye_deploy | Declared volumes/networks (`uye_deploy_volumes`/`_networks`), Grafana secrets, signed infra-observability release |
 | `telemetry.yml` | uye_deploy | Volumes/network, GID-rendered manifests, signed infra-telemetry release (after observability) |

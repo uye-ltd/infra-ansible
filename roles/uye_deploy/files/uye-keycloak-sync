@@ -6,8 +6,8 @@
   uye-keycloak-sync create-admin   playbooks/keycloak.yml only: create the first administrator from
                                    three stdin lines (username, email, temporary password)
   uye-keycloak-sync invite         playbooks/keycloak-invite.yml only: create a user of the realm
-                                   `uye` with access to Lexikon and send the invitation, from three
-                                   stdin lines (email, first name, last name; names may be empty)
+                                   `uye` with access to Lexikon and send the invitation; the email
+                                   comes from stdin
 
 The digest comes from the executor's own state, so only a verified image runs. Values reach the
 container by name (`--env NAME`), never through argv. Only one run at a time: callers other than
@@ -190,15 +190,10 @@ def admin_env(text):
 
 
 def invite_env(text):
-    lines = [line.strip() for line in text.rstrip("\n").split("\n")]
-    if len(lines) > 3:
-        raise SyncError("expected email, first name and last name on stdin")
-    email, *names = lines + [""] * (3 - len(lines))
+    email = text.strip()
     if not EMAIL.fullmatch(email) or not email.isprintable():
         raise SyncError("invalid email")
-    if any(len(name) > 100 or not name.isprintable() for name in names):
-        raise SyncError("invalid name")
-    return {"UYE_INVITE_EMAIL": email, "UYE_INVITE_FIRST_NAME": names[0], "UYE_INVITE_LAST_NAME": names[1]}
+    return {"UYE_INVITE_EMAIL": email}
 
 
 PEOPLE_COMMANDS = {"create-admin": admin_env, "invite": invite_env}
