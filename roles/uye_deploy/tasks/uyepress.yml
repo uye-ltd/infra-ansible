@@ -6,8 +6,19 @@
 #   admin hash       -e uyepress_admin_password_hash=...; written when given, kept otherwise
 #   app secrets      -e @file with uyepress_app_env: {UYEPRESS_TELEGRAM__BOT_TOKEN: ...};
 #                    each key written when given, kept otherwise (remove a key by hand)
-# When the file changes and the server is deployed, the server is recreated with the
-# executor's rendered manifest (signed digest) under the executor lock.
+#   Keycloak         issuer and address of the keys, only with uye_deploy_uyepress_keycloak_login,
+#                    which also puts the server on auth-net and gate-net
+# When the file or the manifest changes and the server is deployed, tasks/recreate.yml recreates the
+# server once, with the same signed digest.
+- name: Require what the Keycloak login of uyepress needs
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_keycloak_enabled | bool
+      - uye_deploy_uye_gate_enabled | bool
+      - uye_deploy_lexikon_enabled | bool
+    fail_msg: The Keycloak login of uyepress requires the Keycloak, uye-gate and Lexikon (it owns gate-net) release groups.
+  when: uye_deploy_uyepress_keycloak_login | bool
+
 - name: Record uyepress environment checksum before changes
   ansible.builtin.stat:
     path: "{{ uye_deploy_uyepress_env_path }}"
@@ -115,26 +126,41 @@
     label: "{{ item.key }}"
   no_log: true
 
+# One block, because half of the settings would stop the server.
+- name: Set or remove the Keycloak settings of uyepress
+  ansible.builtin.blockinfile:
+    path: "{{ uye_deploy_uyepress_env_path }}"
+    marker: "# {mark} Keycloak login"
+    block: |
+      {% for name, value in uye_deploy_uyepress_keycloak_env.items() %}
+      {{ name }}='{{ value }}'
+      {% endfor %}
+    state: "{{ (uye_deploy_uyepress_keycloak_login | bool) | ternary('present', 'absent') }}"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  no_log: true
+
 - name: Record uyepress environment checksum after changes
   ansible.builtin.stat:
     path: "{{ uye_deploy_uyepress_env_path }}"
   register: uye_deploy_uyepress_env_after
 
-- name: Check for the executor's rendered uyepress server manifest
-  ansible.builtin.stat:
-    path: /var/lib/uye-deploy/rendered/uyepress-uyepress-server.yml
-  register: uye_deploy_uyepress_rendered
+- name: Render trusted uyepress server Compose manifest
+  ansible.builtin.template:
+    src: compose/uyepress-server.yml.j2
+    dest: /etc/uye-deploy/compose/uyepress-server.yml
+    owner: root
+    group: root
+    mode: '0644'
 
-# The executor only recreates a service when its image changes. Compose recreates the
-# container only if the resolved environment differs; --wait requires it to become healthy.
-- name: Recreate the deployed uyepress server with the changed environment
-  ansible.builtin.command:
-    argv: [flock, -w, '900', /var/lib/uye-deploy/lock,
-           docker, compose, --project-name, uyepress, --project-directory, /etc/uye-deploy/compose,
-           -f, /var/lib/uye-deploy/rendered/uyepress-uyepress-server.yml,
-           up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', uyepress-server]
-  when:
-    - not ansible_check_mode
-    - uye_deploy_uyepress_rendered.stat.exists
-    - uye_deploy_uyepress_env_before.stat.checksum | default('') != uye_deploy_uyepress_env_after.stat.checksum | default('')
-  changed_when: true
+- name: Recreate the deployed uyepress server when needed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: uyepress
+    uye_deploy_recreate_service: uyepress-server
+    uye_deploy_recreate_manifest: uyepress-server.yml
+    uye_deploy_recreate_text: "{{ lookup('ansible.builtin.template', 'compose/uyepress-server.yml.j2') }}"
+    uye_deploy_recreate_env_changed: >-
+      {{ uye_deploy_uyepress_env_before.stat.checksum | default('') != uye_deploy_uyepress_env_after.stat.checksum | default('') }}

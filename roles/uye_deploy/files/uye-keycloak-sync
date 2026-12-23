@@ -44,6 +44,9 @@ EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]+")
 ID_KEY = "KC_BOOTSTRAP_ADMIN_CLIENT_ID"
 SECRET_KEYS = ("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", "UYE_CONFIG_CLIENT_SECRET", "GRAFANA_CLIENT_SECRET",
                "LEXIKON_CLIENT_SECRET")
+# Generated here too, but only with uye_deploy_uyepress_keycloak_login. Without it the job leaves the
+# client uyepress disabled.
+OPTIONAL_SECRET_KEYS = ("UYEPRESS_CLIENT_SECRET",)
 # Issued by Cloudflare and Google. Both values of a pair or none: without them the job leaves the
 # feature off, and refuses to run when the realm allows registration without Turnstile.
 OPTIONAL_PAIRS = (("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"), ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"))
@@ -82,10 +85,11 @@ def read_env(path):
 
 def job_env():
     values = read_env(JOB_ENV)
+    secrets = {*SECRET_KEYS, *(values.keys() & set(OPTIONAL_SECRET_KEYS))}
     optional = {key for pair in OPTIONAL_PAIRS if values.keys() & set(pair) for key in pair}
-    if set(values) != {ID_KEY, *SECRET_KEYS, *optional}:
+    if set(values) != {ID_KEY, *secrets, *optional}:
         raise SyncError(f"unexpected or missing keys in {JOB_ENV.name}")
-    if not CLIENT_ID.fullmatch(values[ID_KEY]) or not all(HEX64.fullmatch(values[key]) for key in SECRET_KEYS) \
+    if not CLIENT_ID.fullmatch(values[ID_KEY]) or not all(HEX64.fullmatch(values[key]) for key in secrets) \
             or not all(OPTIONAL_VALUE.fullmatch(values[key]) for key in optional):
         raise SyncError(f"invalid value in {JOB_ENV.name}")
     return values

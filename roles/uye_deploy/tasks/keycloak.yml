@@ -3,7 +3,8 @@
 #   grafana-oauth-client-secret  one hex64 value, the source for Grafana's executor `secrets`
 #                                mapping and for the realm configuration
 #   keycloak-config.env          input of uye-keycloak-sync: the two service account secrets are
-#                                generated once and so is Lexikon's client secret, which
+#                                generated once and so are the client secrets of Lexikon and, with
+#                                uye_deploy_uyepress_keycloak_login, of uyepress, which
 #                                tasks/uye-gate.yml copies; Grafana's comes from the file above.
 #                                The keys of Cloudflare and Google are optional
 #   keycloak.env                 the server's two secrets: the tenant owner password and the
@@ -55,7 +56,20 @@
   vars:
     uye_deploy_secret_env_path: "{{ uye_deploy_keycloak_config_env_path }}"
     uye_deploy_secret_env_fixed: {KC_BOOTSTRAP_ADMIN_CLIENT_ID: uye-bootstrap}
-    uye_deploy_secret_env_keys: [KC_BOOTSTRAP_ADMIN_CLIENT_SECRET, UYE_CONFIG_CLIENT_SECRET, LEXIKON_CLIENT_SECRET]
+    # The hook that is installed with this run knows every key; an older one refuses the last.
+    uye_deploy_secret_env_keys: >-
+      {{ ['KC_BOOTSTRAP_ADMIN_CLIENT_SECRET', 'UYE_CONFIG_CLIENT_SECRET', 'LEXIKON_CLIENT_SECRET']
+         + ((uye_deploy_uyepress_keycloak_login | bool) | ternary(['UYEPRESS_CLIENT_SECRET'], [])) }}
+
+# Then the job disables the client again, and an older hook accepts the file.
+- name: Remove the client secret of uyepress while its Keycloak login is off
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_keycloak_config_env_path }}"
+    regexp: '^UYEPRESS_CLIENT_SECRET='
+    state: absent
+  when: not uye_deploy_uyepress_keycloak_login | bool
+  diff: false
+  no_log: true
 
 # On a first --check these files were only simulated, so there is nothing to read or copy.
 - name: Check seeded Keycloak secrets

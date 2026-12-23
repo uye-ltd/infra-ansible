@@ -44,9 +44,9 @@ ansible-lint playbooks/<name>.yml
 | `telemetry.yml` | uye_deploy | Volumes/network, GID-rendered manifests, signed infra-telemetry release (after observability) |
 | `mongodb.yml` | uye_deploy | Secrets, user snapshots, mongo-backup release, mongod start (`-e mongodb_upgrade=true` to upgrade), keyfile, `rs.initiate`, user sync |
 | `rabbitmq.yml` | uye_deploy | Secrets, user snapshots, signed infra-rabbitmq release; executor hook syncs admin and users |
-| `uyepress.yml` | uye_deploy | Volume/networks, `/etc/uye-deploy/secrets/uyepress.env` (tenant DSNs, session secret once, `-e uyepress_admin_password_hash=...`, `-e @file` with `uyepress_app_env`), tenant provision, signed uyepress release. Run after `postgres.yml` with the uyepress tenant merged |
+| `uyepress.yml` | uye_deploy | Volume/networks, `/etc/uye-deploy/secrets/uyepress.env` (tenant DSNs, session secret once, `-e uyepress_admin_password_hash=...`, `-e @file` with `uyepress_app_env`), with `uye_deploy_uyepress_keycloak_login` also Keycloak's settings and networks, tenant provision, signed uyepress release. Run after `postgres.yml` with the uyepress tenant merged |
 | `proxy-service.yml` | uye_deploy | Networks, `/etc/uye-deploy/secrets/proxy-service.env` (tenant DSNs, encryption key once), tenant provision, signed proxy-service release. Run after `postgres.yml` with the proxy-service tenant merged |
-| `uye-gate.yml` | uye_deploy | Checks the published image, networks, `/etc/uye-deploy/secrets/uye-gate.env` (tenant DSNs, `LEXIKON_CLIENT_SECRET` from `keycloak-config.env`, encryption key once), tenant provision, signed uye-gate release, `/ready`. Run after `postgres.yml` with the uye-gate tenant merged and after `keycloak.yml` |
+| `uye-gate.yml` | uye_deploy | Checks the published image, networks, `/etc/uye-deploy/secrets/uye-gate.env` (tenant DSNs, `LEXIKON_CLIENT_SECRET` and the optional `UYEPRESS_CLIENT_SECRET` from `keycloak-config.env`, encryption key once), tenant provision, signed uye-gate release, `/ready`. Run after `postgres.yml` with the uye-gate tenant merged and after `keycloak.yml` |
 | `filebrowser.yml` | uye_deploy | Checks the published image, network, database (new server: creates it with `FILEBROWSER_ADMIN_PASSWORD`), signed filebrowser-setup release |
 | `navidrome.yml` | uye_deploy | Network, `/etc/uye-deploy/secrets/navidrome.env` (key copied once from the old checkout), backup directory on `/data`, signed navidrome-hub release. The first run backs up the database and replaces the hand-started containers |
 | `plex.yml` | uye_deploy | Volume/networks, signed plex-hub release, then on the server: asks for a plex.tv/claim token (never pass it with `-e`), creates missing libraries, writes `/etc/uye-deploy/secrets/plex/token` for the exporter |
@@ -99,7 +99,7 @@ Each role follows the standard layout: `tasks/`, `handlers/`, `defaults/`, `vars
 
 ## Conventions
 
-- **Release groups:** run `uye_deploy` playbooks from an up-to-date `main`. `tasks/guard.yml` stops a run that would drop an installed group from `targets.json`; to remove one on purpose, add `-e uye_deploy_remove_groups=<group>`.
+- **Release groups:** run `uye_deploy` playbooks from an up-to-date `main`. `tasks/guard.yml` stops a run that would drop an installed group from `targets.json` or the Keycloak login of uyepress (`uyepress-keycloak-login`); to remove one on purpose, add `-e uye_deploy_remove_groups=<group>`.
 - **Changed manifests:** the executor recreates a service only for a new image. Include `tasks/recreate.yml` for a service whose manifest or environment must take effect at once; it keeps the signed digest.
 - **Tags:** Every role is tagged with its own name (e.g. `tags: docker`); within a role, group related tasks under sub-tags (e.g. `tags: docker,install`). This allows targeted runs.
 - **Handlers:** Service restarts and reloads go in `handlers/main.yml` and are triggered with `notify:`. Never call the `service` module directly in tasks for restarts. Note: the `wireguard` role handler uses `state: restarted` (not `wg syncconf`) so that PostUp iptables rules are re-applied on every config change.

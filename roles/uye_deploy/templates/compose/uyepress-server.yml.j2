@@ -1,3 +1,4 @@
+{# Without the Keycloak login the output must not change: tasks/recreate.yml would restart the server. #}
 services:
   uyepress-server:
     image: __UYE_VERIFIED_IMAGE__
@@ -22,7 +23,13 @@ services:
       start_period: 30s
     # Not published. uyepress-net reaches the client only (internal); postgres-net reaches
     # Postgres as postgres:5432; uyepress-egress carries outbound API calls.
+{% if uye_deploy_uyepress_keycloak_login | bool %}
+    # auth-net has Keycloak's signing keys at http://keycloak:8080. On gate-net uye-gate calls
+    # http://uyepress-server:8010; Compose gives the service name as alias on every network.
+    networks: [uyepress, postgres, egress, auth, gate]
+{% else %}
     networks: [uyepress, postgres, egress]
+{% endif %}
 volumes:
   uyepress-data:
     external: true
@@ -37,3 +44,11 @@ networks:
   egress:
     external: true
     name: uyepress-egress
+{% if uye_deploy_uyepress_keycloak_login | bool %}
+  auth:
+    external: true
+    name: auth-net
+  gate:
+    external: true
+    name: gate-net
+{% endif %}
