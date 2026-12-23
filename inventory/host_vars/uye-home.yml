@@ -101,6 +101,8 @@ uye_deploy_uyepress_enabled: true
 uye_deploy_uyepress_keycloak_login: true
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
 uye_deploy_proxy_service_enabled: true
+# Install with playbooks/trawl.yml (needs the published image). It also connects uyepress to TRAWL.
+uye_deploy_trawl_enabled: true
 # Installed by playbooks/uye-gate.yml. A tree without this flag would drop the group.
 uye_deploy_uye_gate_enabled: true
 # Application groups installed on uye-home.

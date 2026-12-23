@@ -46,6 +46,7 @@ EXPECTED = {
     'uyepress-server.yml': ('uyepress-server', 'uyepress'),
     'uyepress-client.yml': ('uyepress-client', 'uyepress'),
     'proxy-service.yml': ('proxy-service', 'proxy-service'),
+    'trawl.yml': ('trawl', 'infra-trawl'),
     'uye-gate.yml': ('uye-gate', 'uye-gate'),
     'filebrowser.yml': ('filebrowser', 'filebrowser'),
     'lexikon-backend.yml': ('backend', 'lexikon'),
@@ -110,11 +111,12 @@ def render_backup(offsite):
     return env.from_string((TEMPLATES / 'postgres-backup.yml.j2').read_text()).render(**values)
 
 
-def render_uyepress(login):
+def render_uyepress(login, trawl=False):
     """uyepress-server.yml as Ansible renders it: with trim_blocks."""
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True)
     env.filters['bool'] = bool
-    return env.from_string((TEMPLATES / 'uyepress-server.yml.j2').read_text()).render(uye_deploy_uyepress_keycloak_login=login)
+    return env.from_string((TEMPLATES / 'uyepress-server.yml.j2').read_text()).render(
+        uye_deploy_uyepress_keycloak_login=login, uye_deploy_trawl_enabled=trawl)
 
 
 def task_named(path, name):
@@ -396,6 +398,50 @@ networks:
         self.assertEqual({catalog[name]['owner'] for name in added}, {'infra-keycloak', 'lexikon'})
         self.assertEqual(set(required['ansible.builtin.assert']['that']),
                          {f'uye_deploy_{group}_enabled | bool' for group in ('keycloak', 'uye_gate', 'lexikon')})
+
+    def test_uyepress_server_reaches_trawl_with_and_without_the_keycloak_login(self):
+        for login in (False, True):
+            with self.subTest(login=login):
+                configs = []
+                for trawl in (False, True):
+                    path = self.rendered / 'uyepress-server.yml'
+                    path.write_text(render_uyepress(login, trawl))
+                    configs.append(compose_config('uyepress', path))
+                plain, config = configs
+                added = {config['networks'][n]['name'] for n in set(config['networks']) - set(plain['networks'])}
+                self.assertEqual(added, {'trawl-net'})
+                service, before = config['services']['uyepress-server'], plain['services']['uyepress-server']
+                self.assertEqual(set(service.pop('networks')) - set(before.pop('networks')), {'trawl'})
+                settings = service.pop('environment')
+                self.assertEqual(settings, {'UYEPRESS_UYEDIG__TRAWL_URL': 'http://trawl:8191/scrape',
+                                            'UYEPRESS_UYEDIG__ADAPTER_TIMEOUT': '120'})
+                self.assertLessEqual(set(settings), set(VARS['uye_deploy_uyepress_reserved_keys']))
+                before.pop('environment', None)
+                self.assertEqual(service, before)
+
+    def test_trawl_is_confined_and_unpublished(self):
+        config = compose_config('infra-trawl', self.manifest('trawl.yml'))
+        service = config['services']['trawl']
+        self.assertNotIn('ports', service)
+        self.assertNotIn('volumes', service)
+        self.assertTrue(service['read_only'])
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+        for limit in ('mem_limit', 'cpus', 'pids_limit'):
+            self.assertIn(limit, service)
+        self.assertEqual((service['expose'], service['labels']),
+                         (['8191'], {'uye.telemetry.scrape': 'true', 'uye.telemetry.port': '8191'}))
+        # Consumers share only an internal network with it.
+        internal = {r['name']: r['internal'] for r in VARS['uye_deploy_networks']}
+        networks = {config['networks'][n]['name'] for n in service['networks']}
+        self.assertEqual(networks, {'trawl-net', 'trawl-egress', 'proxy-net', 'telemetry-net'})
+        self.assertEqual([n for n in networks if not internal[n]], ['trawl-egress'])
+
+    def test_trawl_proxy_entries_differ_and_name_the_gateway(self):
+        """TRAWL sets a refused entry aside for all sites, so equal entries would leave no fallback."""
+        service = compose_config('infra-trawl', self.manifest('trawl.yml'))['services']['trawl']
+        entries = service['environment']['RESIDENTIAL_PROXY_URL'].split(',')
+        self.assertEqual(entries, [f'http://t{n}:x@proxy-service:3128' for n in range(1, 9)])
 
     def test_the_keycloak_login_of_uyepress_is_off_by_default(self):
         self.assertIs(DEFAULTS['uye_deploy_uyepress_keycloak_login'], False)
@@ -829,20 +875,20 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        for name in ('proxy_service', 'uye_gate', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
+        for name in ('proxy_service', 'trawl', 'uye_gate', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
             if flags.get(name):
                 active.append(catalog[f'uye_deploy_group_{name}'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, uye_mail=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True, proxy_service=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
+                              uyepress=True, proxy_service=True, trawl=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'uye-mail', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
                           'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service',
-                          'uye-gate', 'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
+                          'infra-trawl', 'uye-gate', 'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 17)
+            self.assertEqual(len(executor.allowlist()), 18)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

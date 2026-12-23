@@ -14,7 +14,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `edge` | Cloudflare DNS certificate and renewal timer |
 | `wireguard` | WireGuard VPN server |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, uye-gate, Lexikon and SHM applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, infra-trawl, uye-gate, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -288,6 +288,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | infra-portainer | always | portainer | none |
 | uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
 | proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
+| infra-trawl | `uye_deploy_trawl_enabled` | trawl, the browser-backed page fetcher | none |
 | uye-gate | `uye_deploy_uye_gate_enabled` | uye-gate, the login gateway (`deploy.yml` workflow) | none |
 | filebrowser | `uye_deploy_filebrowser_enabled` | filebrowser (LAN/VPN file browser, repository filebrowser-setup) | none |
 | lexikon | `uye_deploy_lexikon_enabled` | Lexikon backend and web (`deploy.yml` workflow) | none |
@@ -602,6 +603,25 @@ rewritten every run. A changed file recreates the service with the same signed d
 Order: merge `infra-postgres/postgres/tenants/proxy-service.conf` and run `postgres.yml`, then
 `edge-prepare.yml` (certificate) and `wireguard.yml` (DNS), then `proxy-service.yml`. Merge the
 infra-edge site last.
+
+### infra-trawl
+
+Compose project `infra-trawl`, reconciled after proxy-service. Consumers join `trawl-net` (internal)
+and call `http://trawl:8191/scrape`; `trawl-egress` carries the pages, `proxy-net` the fallback and
+`telemetry-net` the metrics. No port is published. The API has no login and also opens internal
+addresses, so only trusted services belong on `trawl-net`.
+
+TRAWL opens a page from the server's own address first and through proxy-service after a refusal
+(Tier 4). The gateway knows it as `infra-trawl-trawl`: give that service a proxy group in
+`https://proxy.uye.rocks`, with "Use one proxy while it works", because a solved challenge is bound to
+the address. Without a group only the fallback fails.
+
+`uye_deploy_trawl_enabled` also puts the uyepress server on `trawl-net` and sets
+`UYEPRESS_UYEDIG__TRAWL_URL` and `UYEPRESS_UYEDIG__ADAPTER_TIMEOUT`, which recreates it once.
+
+Order for the first install: infra-trawl is released and its GHCR package is public; the service has
+its proxy group; `trawl.yml` with `--check --diff`, then without. A new version of TRAWL has about
+900 MB. If the executor cannot pull it in 180 seconds, run `trawl.yml` again.
 
 ### uye-gate
 

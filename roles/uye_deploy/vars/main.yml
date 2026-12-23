@@ -147,6 +147,15 @@ uye_deploy_group_proxy_service:
     - {key: server, repo: ghcr.io/uye-ltd/proxy-service, project: proxy-service, service: proxy-service,
        manifest: proxy-service.yml, health: healthy}
 
+# Browser-backed page fetcher for other services. It falls back to proxy-service, which precedes it.
+uye_deploy_group_trawl:
+  name: infra-trawl
+  github_repo: uye-ltd/infra-trawl
+  workflow: ci.yml
+  images:
+    - {key: trawl, repo: ghcr.io/uye-ltd/trawl, project: infra-trawl, service: trawl,
+       manifest: trawl.yml, health: healthy}
+
 # Login gateway of the applications. It needs its Postgres tenant and Keycloak.
 uye_deploy_group_uye_gate:
   name: uye-gate
@@ -220,6 +229,10 @@ uye_deploy_networks:
   # proxy-egress carries its proxy checks and the published loopback port.
   - {name: proxy-net, owner: proxy-service, internal: true}
   - {name: proxy-egress, owner: proxy-service, internal: false}
+  # TRAWL: consumers join trawl-net (no egress) and call http://trawl:8191. The API has no login and
+  # opens internal addresses too, so only trusted services belong here. trawl-egress carries the pages.
+  - {name: trawl-net, owner: infra-trawl, internal: true}
+  - {name: trawl-egress, owner: infra-trawl, internal: false}
   - {name: filebrowser-net, owner: filebrowser, internal: false}
   - {name: lexikon-web-net, owner: lexikon, internal: false}
   # uye-gate calls the backends here. Lexikon's manifest needs the network, so Lexikon's group owns
@@ -250,6 +263,7 @@ uye_deploy_resource_owner_enabled:
   infra-portainer: true
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
   proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
+  infra-trawl: "{{ uye_deploy_trawl_enabled | bool }}"
   uye-gate: "{{ uye_deploy_uye_gate_enabled | bool }}"
   filebrowser: "{{ uye_deploy_filebrowser_enabled | bool }}"
   lexikon: "{{ uye_deploy_lexikon_enabled | bool }}"
@@ -285,6 +299,9 @@ uye_deploy_uyepress_reserved_keys:
   - UYEPRESS_AUTH__ADMIN_PASSWORD_HASH
   - UYEPRESS_KEYCLOAK__ISSUER
   - UYEPRESS_KEYCLOAK__INTERNAL_URL
+  # Set in the manifest while TRAWL is on.
+  - UYEPRESS_UYEDIG__TRAWL_URL
+  - UYEPRESS_UYEDIG__ADAPTER_TIMEOUT
 
 # Keycloak secret files (tasks/keycloak.yml). files/uye-keycloak-sync reads keycloak-config.env.
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env
