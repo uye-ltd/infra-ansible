@@ -3,7 +3,10 @@
 # that only for a new image, and its rendered manifest is as old as that image: a new network or
 # alias would otherwise wait for the next release. The signed digest stays the same. Inputs:
 #   uye_deploy_recreate_project, uye_deploy_recreate_service
-#   uye_deploy_recreate_manifest      static manifest under files/compose
+#   uye_deploy_recreate_manifest      manifest under /etc/uye-deploy/compose
+#   uye_deploy_recreate_text          its text, only for a template; else it is read from files/compose
+#   uye_deploy_recreate_secret        NAME=file, only for a manifest with a Compose secret from the
+#                                     environment, like `secrets` in vars/main.yml
 #   uye_deploy_recreate_env_changed   whether the environment file changed in this run
 - name: Check for the executor's rendered manifest of {{ uye_deploy_recreate_service }}
   ansible.builtin.stat:
@@ -23,7 +26,8 @@
          and (uye_deploy_recreate_env_changed | bool
               or (uye_deploy_recreate_raw.content | b64decode
                   | regex_replace('ghcr\.io/\S+@sha256:[0-9a-f]{64}', '__UYE_VERIFIED_IMAGE__') | trim)
-                 != (lookup('ansible.builtin.file', 'compose/' ~ uye_deploy_recreate_manifest) | trim)) }}
+                 != ((uye_deploy_recreate_text if uye_deploy_recreate_text is defined
+                      else lookup('ansible.builtin.file', 'compose/' ~ uye_deploy_recreate_manifest)) | trim)) }}
 
 - name: Announce the recreation of {{ uye_deploy_recreate_service }}
   ansible.builtin.debug:
@@ -45,6 +49,11 @@
       - |
         image=$(sed -n 's/^ *image: \(ghcr\.io\/[a-z0-9/-]*@sha256:[0-9a-f]\{64\}\)$/\1/p' "$2")
         test -n "$image"
+        if [ -n "$5" ]; then
+          secret=$(cat "${5#*=}")
+          test -n "$secret"
+          export "${5%%=*}=$secret"
+        fi
         umask 077
         sed "s|__UYE_VERIFIED_IMAGE__|$image|" "$1" > "$2.new"
         mv "$2.new" "$2"
@@ -55,5 +64,6 @@
       - "{{ uye_deploy_recreate_rendered }}"
       - "{{ uye_deploy_recreate_project }}"
       - "{{ uye_deploy_recreate_service }}"
+      - "{{ uye_deploy_recreate_secret | default('') }}"
   when: uye_deploy_recreate_needed | bool and not ansible_check_mode
   changed_when: true

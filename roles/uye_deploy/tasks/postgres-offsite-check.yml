@@ -1,0 +1,66 @@
+---
+# Settings of the offsite copies, checked without changing the server: by playbooks/postgres.yml before
+# it stops the timer, and by tasks/postgres-offsite.yml. Any value turns the copies on, and then
+# every required one must be there. The formats are those of offsite.sh in infra-postgres.
+- name: Look for settings of the offsite copies
+  ansible.builtin.set_fact:
+    uye_deploy_postgres_offsite: >-
+      {{ (uye_deploy_postgres_offsite_endpoint ~ uye_deploy_postgres_offsite_bucket ~ uye_deploy_postgres_offsite_region
+          ~ uye_deploy_postgres_offsite_prefix ~ uye_deploy_postgres_offsite_age_recipient
+          ~ uye_deploy_postgres_offsite_ca) | length > 0 }}
+
+- name: Check the settings of the offsite copies
+  when: uye_deploy_postgres_offsite | bool
+  block:
+    - name: Require complete settings of the offsite copies
+      ansible.builtin.assert:
+        that:
+          - uye_deploy_telemetry_enabled | bool
+          - uye_deploy_postgres_offsite_endpoint is match('^https://[A-Za-z0-9.-]+(:[0-9]+)?$')
+          - uye_deploy_postgres_offsite_bucket is match('^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$')
+          - uye_deploy_postgres_offsite_region is match('^[A-Za-z0-9-]*$')
+          - uye_deploy_postgres_offsite_prefix is match('^[A-Za-z0-9_-]*$')
+          - uye_deploy_postgres_offsite_age_recipient is match('^age1pq1[a-z0-9]{1000,}$')
+          - >-
+            uye_deploy_postgres_offsite_ca | length == 0 or
+            uye_deploy_postgres_offsite_ca is match('^-----BEGIN CERTIFICATE-----')
+        fail_msg: >-
+          Offsite copies need the telemetry group, uye_deploy_postgres_offsite_endpoint (https://host[:port]),
+          _bucket and _age_recipient (age1pq1..., from age-keygen -pq); _region, _prefix and _ca (PEM) are
+          optional. Empty all of them to switch the copies off.
+        quiet: true
+
+    - name: Check the format of the supplied write-only key
+      ansible.builtin.set_fact:
+        uye_deploy_postgres_offsite_supplied: >-
+          {{ (uye_deploy_postgres_offsite_access_key_id ~ uye_deploy_postgres_offsite_secret_access_key) | length > 0 }}
+        uye_deploy_postgres_offsite_key_valid: >-
+          {{ uye_deploy_postgres_offsite_access_key_id is match('^[!-~]{1,200}$')
+             and uye_deploy_postgres_offsite_secret_access_key is match('^[!-~]{1,200}$') }}
+      no_log: true
+
+    - name: Require both parts of the write-only key
+      ansible.builtin.assert:
+        that: uye_deploy_postgres_offsite_key_valid | bool
+        fail_msg: >-
+          The Keychain items uye-postgres-offsite-access-key and uye-postgres-offsite-secret-key must both be
+          readable and hold one value without spaces. Store them again.
+        quiet: true
+      when: uye_deploy_postgres_offsite_supplied | bool
+
+    - name: Look for the installed write-only key
+      ansible.builtin.stat:
+        path: "{{ uye_deploy_postgres_offsite_secrets_path }}/{{ item }}"
+      loop: [access_key_id, secret_access_key]
+      register: uye_deploy_postgres_offsite_installed
+
+    - name: Require a write-only key
+      ansible.builtin.assert:
+        that: >-
+          uye_deploy_postgres_offsite_supplied | bool or
+          uye_deploy_postgres_offsite_installed.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          Offsite copies are set up, but the server has no key for the storage: run playbooks/postgres.yml on
+          the machine whose login Keychain holds uye-postgres-offsite-access-key and
+          uye-postgres-offsite-secret-key, and allow access to them.
+        quiet: true

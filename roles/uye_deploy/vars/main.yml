@@ -22,6 +22,7 @@ uye_deploy_group_postgres:
       project: infra-postgres
       service: postgres-backup
       manifest: postgres-backup.yml
+      template: true
       health: running
       secrets: {POSTGRES_PASSWORD: /etc/uye-deploy/secrets/postgres-superuser}
 
@@ -282,6 +283,9 @@ uye_deploy_uyepress_reserved_keys:
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env
 uye_deploy_keycloak_config_env_path: /etc/uye-deploy/secrets/keycloak-config.env
 uye_deploy_keycloak_grafana_secret_path: /etc/uye-deploy/secrets/grafana-oauth-client-secret
+
+# Write-only key of the offsite storage (tasks/postgres-offsite.yml), mounted into postgres-backup.
+uye_deploy_postgres_offsite_secrets_path: /etc/uye-deploy/secrets/postgres-offsite
 
 # Brevo login and key (tasks/uye-mail.yml), mounted into the relay.
 uye_deploy_uye_mail_credentials_path: /etc/uye-deploy/secrets/uye-mail/sasl_passwd
