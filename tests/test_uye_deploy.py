@@ -142,6 +142,13 @@ class ReleasePolicyTest(unittest.TestCase):
             self.assertEqual(json.loads((self.state / 'infra-edge.json').read_text())['sha'], B)
             self.assertEqual(len(self.commands), 1)
 
+    def test_commit_hash_is_a_full_sha1_or_sha256(self):
+        for value in ('a' * 40, 'a' * 64):
+            self.assertEqual(module.valid_sha(value), value)
+        for value in ('a' * 39, 'a' * 41, 'a' * 63, 'a' * 65, 'A' * 40, 'g' * 64, 'a' * 40 + '\n', None):
+            with self.subTest(value=value), self.assertRaisesRegex(module.DeployError, 'invalid commit SHA'):
+                module.valid_sha(value)
+
     def test_missing_sha_signature_never_mutates(self):
         self.mocks[2].side_effect = module.DeployError('signature rejected')
         with self.assertRaisesRegex(module.DeployError, 'signature rejected'):
