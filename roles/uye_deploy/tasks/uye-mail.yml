@@ -79,7 +79,7 @@
 # volume and survives.
 - name: Recreate the deployed uye-mail with the changed credentials
   ansible.builtin.command:
-    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+    argv: [flock, -w, '900', /var/lib/uye-deploy/lock,
            docker, compose, --project-name, uye-mail, --project-directory, /etc/uye-deploy/compose,
            -f, /var/lib/uye-deploy/rendered/uye-mail-uye-mail.yml,
            up, -d, --no-deps, --no-build, --pull, never, --force-recreate, --wait, --wait-timeout, '180', uye-mail]

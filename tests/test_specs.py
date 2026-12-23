@@ -504,7 +504,7 @@ class RecreateTest(unittest.TestCase):
 
     def script(self):
         argv = next(t for t in self.tasks if 'ansible.builtin.command' in t)['ansible.builtin.command']['argv']
-        self.assertEqual(argv[:4], ['flock', '-w', '300', '/var/lib/uye-deploy/lock'])
+        self.assertEqual(argv[:4], ['flock', '-w', '900', '/var/lib/uye-deploy/lock'])
         docker = self.root / 'docker'
         docker.write_text(f'#!/bin/sh\necho "$@" > {self.root}/argv\n')
         docker.chmod(0o755)

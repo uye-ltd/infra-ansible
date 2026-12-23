@@ -129,7 +129,7 @@
 # container only if the resolved environment differs; --wait requires it to become healthy.
 - name: Recreate the deployed uyepress server with the changed environment
   ansible.builtin.command:
-    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+    argv: [flock, -w, '900', /var/lib/uye-deploy/lock,
            docker, compose, --project-name, uyepress, --project-directory, /etc/uye-deploy/compose,
            -f, /var/lib/uye-deploy/rendered/uyepress-uyepress-server.yml,
            up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', uyepress-server]
