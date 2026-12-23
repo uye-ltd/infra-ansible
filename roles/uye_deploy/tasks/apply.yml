@@ -3,13 +3,13 @@
 #   uye_deploy_apply_target            group name, e.g. infra-observability
 #   uye_deploy_apply_allow_sync_error  accept "user sync failed" (release accepted, hook failed)
 # Check mode runs the read-only --check instead. A concurrent timer run holds the executor
-# lock, so lock contention is retried.
+# lock for more than five minutes, so lock contention is retried for 15 minutes.
 - name: Run signed release executor for {{ uye_deploy_apply_target }}
   ansible.builtin.command:
     argv: "{{ ['/usr/local/libexec/uye-deploy'] + (['--check'] if ansible_check_mode else []) + ['--target', uye_deploy_apply_target] }}"
   register: uye_deploy_apply_run
   until: "'executor already running' not in uye_deploy_apply_run.stderr"
-  retries: 20
+  retries: 60
   delay: 15
   changed_when: not ansible_check_mode
   failed_when: false
