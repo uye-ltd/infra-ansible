@@ -80,7 +80,7 @@
 # container only if the resolved environment differs; --wait requires it to become healthy.
 - name: Recreate the deployed proxy-service with the changed environment
   ansible.builtin.command:
-    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+    argv: [flock, -w, '900', /var/lib/uye-deploy/lock,
            docker, compose, --project-name, proxy-service, --project-directory, /etc/uye-deploy/compose,
            -f, /var/lib/uye-deploy/rendered/proxy-service-proxy-service.yml,
            up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', proxy-service]

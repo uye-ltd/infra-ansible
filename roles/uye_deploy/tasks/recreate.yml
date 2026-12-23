@@ -30,14 +30,15 @@
     msg: "{{ uye_deploy_recreate_project }}/{{ uye_deploy_recreate_service }} will be recreated with the same signed image"
   when: uye_deploy_recreate_needed | bool and ansible_check_mode
 
-# Under the executor lock, so the digest cannot change in between. Compose recreates the container
+# Under the executor lock, so the digest cannot change in between. One executor cycle holds the lock
+# for more than five minutes. Compose recreates the container
 # only if the resolved configuration differs; --wait requires it to become healthy.
 - name: Apply the current manifest and environment to {{ uye_deploy_recreate_service }}
   ansible.builtin.command:
     argv:
       - flock
       - -w
-      - '300'
+      - '900'
       - /var/lib/uye-deploy/lock
       - sh
       - -euc

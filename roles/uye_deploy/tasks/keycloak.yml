@@ -138,7 +138,7 @@
 # The executor only recreates a service when its image changes.
 - name: Recreate the deployed Keycloak with the changed environment
   ansible.builtin.command:
-    argv: [flock, -w, '300', /var/lib/uye-deploy/lock,
+    argv: [flock, -w, '900', /var/lib/uye-deploy/lock,
            docker, compose, --project-name, infra-keycloak, --project-directory, /etc/uye-deploy/compose,
            -f, /var/lib/uye-deploy/rendered/infra-keycloak-keycloak.yml,
            up, -d, --no-deps, --no-build, --pull, never, --wait, --wait-timeout, '180', keycloak]
