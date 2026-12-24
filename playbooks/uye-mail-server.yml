@@ -1,0 +1,122 @@
+---
+# Install or update the inbound mail server: network, volumes, the hash of the mailbox password, the
+# nightly backup and the signed release. Requires uye-mail (relay), Keycloak and telemetry. Safe to rerun.
+#
+# The password of admin@uye.rocks comes from the login Keychain of the control machine: the item
+# `uye-mail-admin-password`. macOS may ask for permission. Only its SHA512-CRYPT hash leaves the
+# machine. Without access to the item the installed hash stays. Never pass the password with -e.
+#
+# See the README, "uye-mail-server", for the order with the certificate, the names and the firewall.
+- name: Install trusted uye-mail-server release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_uye_mail_server_enabled: true
+    uye_mail_server_keychain_item: uye-mail-admin-password
+    uye_mail_server_mailbox: admin@uye.rocks
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without a published image makes
+    # every executor cycle report an error.
+    - name: Look for the published signed image
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               https://github.com/uye-ltd/uye-mail/.github/workflows/ci.yml@refs/heads/main,
+               "ghcr.io/uye-ltd/uye-mail-server:latest"]
+      environment:
+        HOME: /var/lib/uye-deploy
+      register: uye_mail_server_image
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed image
+      ansible.builtin.assert:
+        that: uye_mail_server_image.rc == 0
+        fail_msg: >-
+          ghcr.io/uye-ltd/uye-mail-server must be published by uye-mail main, signed and public.
+          Merge it, wait for CI and make the package public first.
+        success_msg: the image is published and signed
+
+    # The image has about 300 MB, and the executor gives one pull 180 seconds.
+    - name: Pull the release in advance
+      ansible.builtin.command:
+        argv: [docker, pull, --quiet, "ghcr.io/uye-ltd/uye-mail-server:latest"]
+      changed_when: false
+
+    - name: Read the installed password hash
+      ansible.builtin.slurp:
+        src: "/etc/uye-deploy/secrets/uye-mail-server/password"
+      register: uye_mail_server_installed
+      failed_when: false
+      no_log: true
+
+    # With the salt of the installed hash the same password gives the same hash, so nothing changes.
+    # The password stays in this shell: it reaches neither Ansible nor any argument. `security -g` prints
+    # a password with other characters than printable ASCII, or with a backslash, as hex; it is refused.
+    - name: Hash the mailbox password from the Keychain on the control machine
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -euc
+          - |
+            out=$(security find-generic-password -s "$1" -a "$2" -g 2>&1 >/dev/null) || exit 3
+            password=$(printf '%s\n' "$out" | sed -n 's/^password: "\(.\{12,\}\)"$/\1/p')
+            [ -n "$password" ] || exit 4
+            printf '%s\n' "$password" | openssl passwd -6 ${3:+-salt "$3"} -stdin || exit 5
+          - sh
+          - "{{ uye_mail_server_keychain_item }}"
+          - "{{ uye_mail_server_mailbox }}"
+          - >-
+            {{ uye_mail_server_installed.content | default('') | b64decode
+               | regex_findall('^\$6\$([./0-9A-Za-z]{8,16})\$') | first | default('') }}
+        expand_argument_vars: false
+      delegate_to: localhost
+      become: false
+      register: uye_mail_server_hash
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require a usable password
+      ansible.builtin.assert:
+        that: uye_mail_server_hash.rc == 0 or (uye_mail_server_hash.rc == 3 and uye_mail_server_installed.content is defined)
+        fail_msg: "{{ uye_mail_server_problems[uye_mail_server_hash.rc] | default(uye_mail_server_problems[5]) }}"
+        success_msg: >-
+          {{ (uye_mail_server_hash.rc == 0)
+             | ternary('Password read from the Keychain and hashed here',
+                       'No access to the Keychain item; the installed password is kept') }}
+      vars:
+        uye_mail_server_problems:
+          3: >-
+            No access to the Keychain item {{ uye_mail_server_keychain_item }}, and no password is installed yet.
+            Store it first; see the README, "uye-mail-server".
+          4: >-
+            The password in the Keychain must have at least 12 characters: letters, digits, spaces and
+            ASCII punctuation, without a backslash.
+          5: openssl on this machine cannot make a SHA512-CRYPT hash; install OpenSSL 3.
+
+    - name: Use the hash
+      ansible.builtin.set_fact:
+        uye_deploy_uye_mail_server_password_hash: "{{ uye_mail_server_hash.stdout | trim }}"
+      when: uye_mail_server_hash.rc == 0
+      no_log: true
+  roles:
+    - uye_deploy
+  tasks:
+    # A first --check does not write targets.json, so the executor does not know the group yet.
+    - name: Read the installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: uye_mail_server_targets
+
+    - name: Apply the signed uye-mail-server release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: uye-mail-server
+      when: >-
+        not ansible_check_mode or
+        'uye-mail-server' in (uye_mail_server_targets.content | b64decode | from_json).groups | map(attribute='name')

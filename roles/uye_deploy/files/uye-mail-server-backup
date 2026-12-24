@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Nightly copy of all mail and state of uye-mail-server to the second disk. See README.md,
+# "uye-mail-server", for the restore.
+set -euo pipefail
+umask 077
+
+disk=/data
+target=$disk/.mail-backups
+metric=/var/lib/node-exporter/uye-mail-server-backup.prom
+container=uye-mail-server-uye-mail-server-1
+
+fail() {
+    echo "uye-mail-server-backup: $*" >&2
+    exit 1
+}
+write_metric() {
+    printf '# TYPE uye_mail_server_backup_newest_timestamp_seconds gauge\nuye_mail_server_backup_newest_timestamp_seconds %s\n' \
+        "$1" > "$metric.new"
+    chmod 0644 "$metric.new"
+    mv "$metric.new" "$metric"
+}
+
+# 0 until the first success, so that a backup that never worked is visible too.
+[ -e "$metric" ] || write_metric 0
+
+mountpoint -q "$disk" || fail "$disk is not mounted, nothing was written"
+[ ! -L "$target" ] || fail "$target must not be a link"
+mkdir -p "$target"
+chown root:root "$target"
+chmod 0700 "$target"
+
+# Left over when a run was killed.
+rm -f "$target"/.partial.*
+partial=$(mktemp "$target/.partial.XXXXXX")
+trap 'rm -f "$partial"' EXIT
+
+docker exec "$container" mail-server backup | gzip > "$partial" || fail "the server wrote no complete archive"
+# Reads the whole archive. The key exists since the first start of the server, also without any mail.
+gzip -dc "$partial" | tar -tf - | awk '$0 == "mail-state/tls/key.pem" { found = 1 } END { exit !found }' ||
+    fail "the archive is empty or damaged"
+
+name=uye-mail-server-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
+sync "$partial"
+mv "$partial" "$target/$name"
+write_metric "$(date +%s)"
+# Older than 14 days. Reached only after a successful backup.
+find "$target" -maxdepth 1 -type f -name 'uye-mail-server-*.tar.gz' -mmin +20160 -delete
+echo "wrote $target/$name"

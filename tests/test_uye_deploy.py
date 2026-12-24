@@ -80,6 +80,25 @@ class ReleasePolicyTest(unittest.TestCase):
             module.reconcile(group())
         self.assertFalse(self.commands)
 
+    def test_two_groups_of_one_repository_are_released_separately(self):
+        """uye-mail-server can be added at a commit that uye-mail has already accepted."""
+        relay, server = (dict(group([{'key': key, 'repo': f'ghcr.io/uye-ltd/uye-mail-{key}', 'project': name, 'service': name}]),
+                              name=name, github_repo='uye-ltd/uye-mail')
+                         for name, key in (('uye-mail', 'relay'), ('uye-mail-server', 'server')))
+        accepted = json.dumps({'sha': B, 'digests': {'relay': DB}})
+        (self.state / 'uye-mail.json').write_text(accepted)
+        with patch.object(module, 'atomic_write', wraps=REAL_ATOMIC_WRITE):
+            self.assertEqual(module.reconcile(server)['result'], 'ok')
+            self.assertEqual(json.loads((self.state / 'uye-mail-server.json').read_text())['digests'], {'server': DB})
+            self.mocks[6].side_effect = module.DeployError('health failed')
+            with self.assertRaisesRegex(module.DeployError, 'health failed'):
+                module.reconcile(server)
+        # Neither the accepted release nor the failed one touched the relay.
+        self.assertEqual((self.state / 'uye-mail.json').read_text(), accepted)
+        self.assertEqual({call.args[0]['project'] for call in self.mocks[6].call_args_list}, {'uye-mail-server'})
+        self.mocks[6].reset_mock(side_effect=True)
+        self.assertEqual(module.reconcile(relay)['result'], 'ok')
+
     def test_same_postgres_sha_can_add_only_the_verified_pooler(self):
         items = [dict(key=key, repo=f"ghcr.io/uye-ltd/{key}")
                  for key in ("postgres", "pg-backup", "pgbouncer")]

@@ -9,6 +9,7 @@
     uye_deploy_active_groups: >-
       {{ ((uye_deploy_postgres_enabled | bool) | ternary([uye_deploy_group_postgres], []))
          + ((uye_deploy_uye_mail_enabled | bool) | ternary([uye_deploy_group_uye_mail], []))
+         + ((uye_deploy_uye_mail_server_enabled | bool) | ternary([uye_deploy_group_uye_mail_server], []))
          + ((uye_deploy_keycloak_enabled | bool) | ternary([uye_deploy_group_keycloak], []))
          + ((uye_deploy_observability_enabled | bool) | ternary([uye_deploy_group_observability], []))
          + ((uye_deploy_telemetry_enabled | bool) | ternary([uye_deploy_group_telemetry], []))
@@ -120,6 +121,10 @@
 - name: Install uye-mail credentials when enabled
   ansible.builtin.include_tasks: uye-mail.yml
   when: uye_deploy_uye_mail_enabled | bool
+
+- name: Install the mailbox password and the mail backup when enabled
+  ansible.builtin.include_tasks: uye-mail-server.yml
+  when: uye_deploy_uye_mail_server_enabled | bool
 
 - name: Install Keycloak secrets when enabled
   ansible.builtin.include_tasks: keycloak.yml

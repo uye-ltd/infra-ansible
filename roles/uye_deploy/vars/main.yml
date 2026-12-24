@@ -43,6 +43,16 @@ uye_deploy_group_uye_mail:
     - {key: relay, repo: ghcr.io/uye-ltd/uye-mail-relay, project: uye-mail, service: uye-mail,
        manifest: uye-mail.yml, health: healthy}
 
+# Inbound mail, from the same repository. A group of its own: a failed update of the server never
+# rolls back the relay, and the executor accepts a new image at a commit that uye-mail has accepted.
+uye_deploy_group_uye_mail_server:
+  name: uye-mail-server
+  github_repo: uye-ltd/uye-mail
+  workflow: ci.yml
+  images:
+    - {key: server, repo: ghcr.io/uye-ltd/uye-mail-server, project: uye-mail-server, service: uye-mail-server,
+       manifest: uye-mail-server.yml, health: healthy}
+
 # Single sign-on. It follows infra-postgres (tenant) and precedes its clients, Grafana first.
 # keycloak-config is a one-shot job without a service: the executor verifies and pulls it with the
 # release, and uye-keycloak-sync runs the accepted digest.
@@ -200,6 +210,8 @@ uye_deploy_volumes:
   - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
   - {name: uyepress_data, owner: uyepress}
   - {name: uye-mail_spool, owner: uye-mail}
+  - {name: uye-mail-server_mail, owner: uye-mail-server}
+  - {name: uye-mail-server_state, owner: uye-mail-server}
   - {name: plex-hub_config, owner: plex-hub}
 
 uye_deploy_networks:
@@ -213,6 +225,9 @@ uye_deploy_networks:
   # on and trusts exactly this subnet (RELAY_SUBNET in uye-mail.yml).
   - {name: mail-net, owner: infra-keycloak, subnet: 172.22.2.0/24, internal: true}
   - {name: mail-egress, owner: uye-mail, internal: false}
+  # Only for uye-mail-server: its published ports and its way out. It accepts IMAP and submission
+  # from exactly this subnet (INBOUND_SUBNET in uye-mail-server.yml).
+  - {name: mail-inbound, owner: uye-mail-server, subnet: 172.22.4.0/24, internal: false}
   - {name: observability-net, owner: infra-observability, subnet: 172.22.0.0/26, internal: false}
   - {name: observability-ingest, owner: infra-observability, subnet: 172.22.0.64/26, internal: true}
   - {name: telemetry-net, owner: infra-telemetry, subnet: 172.22.1.0/24, internal: true}
@@ -255,6 +270,7 @@ uye_deploy_resource_owner_enabled:
   infra-postgres: "{{ uye_deploy_postgres_enabled | bool }}"
   infra-keycloak: "{{ uye_deploy_keycloak_enabled | bool }}"
   uye-mail: "{{ uye_deploy_uye_mail_enabled | bool }}"
+  uye-mail-server: "{{ uye_deploy_uye_mail_server_enabled | bool }}"
   infra-observability: "{{ uye_deploy_observability_enabled | bool }}"
   infra-telemetry: "{{ uye_deploy_telemetry_enabled | bool }}"
   infra-mongodb: "{{ uye_deploy_mongodb_enabled | bool }}"
@@ -313,6 +329,9 @@ uye_deploy_postgres_offsite_secrets_path: /etc/uye-deploy/secrets/postgres-offsi
 
 # Brevo login and key (tasks/uye-mail.yml), mounted into the relay.
 uye_deploy_uye_mail_credentials_path: /etc/uye-deploy/secrets/uye-mail/sasl_passwd
+
+# Hash of the mailbox password (tasks/uye-mail-server.yml), mounted into the mail server.
+uye_deploy_uye_mail_server_password_path: /etc/uye-deploy/secrets/uye-mail-server/password
 
 # proxy-service environment (tasks/proxy-service.yml). Managed values are rewritten every run;
 # APP_ENCRYPTION_KEY is seeded once beside them.

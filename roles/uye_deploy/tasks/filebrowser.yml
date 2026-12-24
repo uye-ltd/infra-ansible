@@ -73,3 +73,12 @@
       ansible.builtin.file:
         path: "{{ uye_deploy_filebrowser_database_dir }}.new"
         state: absent
+
+# For example a newly hidden directory under /data must not wait for the next release.
+- name: Recreate the deployed filebrowser with a changed manifest
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: filebrowser
+    uye_deploy_recreate_service: filebrowser
+    uye_deploy_recreate_manifest: filebrowser.yml
+    uye_deploy_recreate_env_changed: false

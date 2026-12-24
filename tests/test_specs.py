@@ -4,6 +4,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -32,6 +33,7 @@ EXPECTED = {
     'postgres-backup.yml': ('postgres-backup', 'infra-postgres'),
     'pgbouncer.yml': ('pgbouncer', 'infra-postgres'),
     'uye-mail.yml': ('uye-mail', 'uye-mail'),
+    'uye-mail-server.yml': ('uye-mail-server', 'uye-mail-server'),
     'keycloak.yml': ('keycloak', 'infra-keycloak'),
     'prometheus.yml': ('prometheus', 'infra-observability'),
     'loki.yml': ('loki', 'infra-observability'),
@@ -63,6 +65,7 @@ TELEMETRY = {'docker-proxy.yml', 'alloy-gateway.yml', 'docker-stats.yml', 'alloy
 ALLOWED_BINDS = {
     'pgbouncer.yml': {'/etc/uye-deploy/secrets/pgbouncer'},
     'uye-mail.yml': {'/etc/uye-deploy/secrets/uye-mail'},
+    'uye-mail-server.yml': {'/etc/uye-deploy/secrets/uye-mail-server'},
     'filebrowser.yml': {'/data', '/var/lib/filebrowser/database'},
     'docker-proxy.yml': {'/var/run/docker.sock'},
     'alloy-node.yml': {'/proc', '/sys', '/', '/var/log/journal'},
@@ -80,6 +83,7 @@ WRITABLE_BINDS = {
 NETWORK_MODE = {'edge.yml': 'host', 'alloy-node.yml': 'host', 'docker-proxy.yml': 'none'}
 CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
            'uye-mail.yml': {'DAC_OVERRIDE', 'SETUID', 'SETGID'},
+           'uye-mail-server.yml': {'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'KILL', 'SETGID', 'SETUID'},
            'plex.yml': {'CHOWN', 'DAC_OVERRIDE', 'KILL', 'SETGID', 'SETUID'},
            'uyepress-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
 PID_HOST = {'alloy-node.yml'}
@@ -223,7 +227,11 @@ class TrustedSpecsTest(unittest.TestCase):
         self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
         # Navidrome backups are in the served directory and readable by uid 1000.
         self.assertIn('/data/.navidrome-backups', ALLOWED_BINDS['navidrome.yml'])
-        self.assertIn('/srv/.navidrome-backups', [mount.split(':')[0] for mount in service['tmpfs']])
+        hidden = [mount.split(':')[0] for mount in service['tmpfs']]
+        self.assertIn('/srv/.navidrome-backups', hidden)
+        # The mail backups are for root only; the mount also hides their names.
+        self.assertIn('target=$disk/.mail-backups\n', (ROLE / 'files/uye-mail-server-backup').read_text())
+        self.assertIn('/srv/.mail-backups', hidden)
         self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
                          [('127.0.0.1', '3001', 8080)])
         for mount in service['volumes']:
@@ -604,6 +612,38 @@ networks:
         self.assertFalse(mount['bind']['create_host_path'])
         self.assertEqual(mount['source'], str(Path(catalog['uye_deploy_uye_mail_credentials_path']).parent))
 
+    def test_uye_mail_server_follows_its_runtime_contract(self):
+        declared = {r['name']: r for r in VARS['uye_deploy_networks']}
+        config = compose_config('uye-mail-server', COMPOSE / 'uye-mail-server.yml')
+        service = config['services']['uye-mail-server']
+        self.assertNotIn('healthcheck', service)  # the image has it
+        self.assertEqual(service['cap_drop'], ['ALL'])
+        self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+        self.assertEqual(service['stop_grace_period'], '1m0s')
+        # Only port 25 is public, and for IPv4 only. The other two have no TLS.
+        self.assertEqual({(p['host_ip'], p['published'], p['target']) for p in service['ports']},
+                         {('0.0.0.0', '25', 25), ('127.0.0.1', '10465', 10465), ('127.0.0.1', '10993', 10993)})
+        networks = {config['networks'][n]['name'] for n in service['networks']}
+        self.assertEqual(networks, {'mail-inbound', 'mail-net', 'telemetry-net'})
+        # Docker takes the default route and the published ports from the only network with a way out.
+        self.assertEqual([name for name in networks if not declared[name]['internal']], ['mail-inbound'])
+        self.assertEqual(service['environment']['INBOUND_SUBNET'], declared['mail-inbound']['subnet'])
+        self.assertIn(service['environment']['CATCH_ALL'], ('on', 'off'))
+        self.assertIn(service['labels']['uye.telemetry.port'], service['expose'])
+        mounts = {m['target']: m for m in service['volumes']}
+        self.assertEqual(set(mounts), {'/var/mail', '/var/mail-state', '/run/uye-mail'})
+        self.assertFalse(mounts['/run/uye-mail']['bind']['create_host_path'])
+        self.assertEqual(mounts['/run/uye-mail']['source'], str(Path(VARS['uye_deploy_uye_mail_server_password_path']).parent))
+
+    def test_only_uye_mail_server_is_on_mail_inbound_and_the_relay_keeps_its_name(self):
+        for filename in EXPECTED:
+            text = self.manifest(filename).read_text()
+            self.assertEqual('name: mail-inbound\n' in text, filename == 'uye-mail-server.yml', filename)
+            # On mail-net a service answers to its name and its aliases.
+            for aliases in re.findall(r'aliases:.*', text):
+                self.assertNotRegex(aliases, r'\buye-mail\b', filename)
+        self.assertEqual([f for f, (service, _) in EXPECTED.items() if service == 'uye-mail'], ['uye-mail.yml'])
+
     def test_mail_net_exists_wherever_the_keycloak_manifest_is_installed(self):
         """Keycloak could not be recreated if its manifest named a network that nobody created."""
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
@@ -706,6 +746,81 @@ class MailCredentialsTest(unittest.TestCase):
         for path in [*(ROLE.parents[1] / 'inventory').rglob('*.yml'), *(ROLE.parents[1] / 'playbooks').glob('*.yml')]:
             if path.name != 'uye-mail.yml':
                 self.assertNotRegex(path.read_text(), r'uye_mail_smtp_(login|key)')
+
+
+class MailServerPasswordTest(unittest.TestCase):
+    PASSWORD = 'correct horse "battery"'
+
+    def setUp(self):
+        self.play = yaml.safe_load((ROOT / 'playbooks/uye-mail-server.yml').read_text())[0]
+        self.hash = next(t for t in self.play['pre_tasks'] if t['name'].startswith('Hash the mailbox password'))
+
+    def run_hash(self, stderr, salt='', rc=0):
+        """Run the shell of the playbook with a Keychain that prints `stderr`, as `security -g` does."""
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / 'security'
+            (Path(directory) / 'answer').write_text(stderr)
+            fake.write_text(f'#!/bin/sh\necho "keychain: x"\ncat "{directory}/answer" >&2\nexit {rc}\n')
+            fake.chmod(0o755)
+            argv = self.hash['ansible.builtin.command']['argv']
+            return subprocess.run([*argv[:4], 'item', 'account', salt], capture_output=True, text=True,
+                                  env={'PATH': f"{directory}:{os.environ['PATH']}"})
+
+    def test_the_same_password_and_salt_give_the_same_hash(self):
+        answer = f'password: "{self.PASSWORD}"\nkeychain: "/x"\n'
+        first = self.run_hash(answer)
+        self.assertRegex(first.stdout, r'^\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}\n$')
+        salt = re.findall(next(re.findall(r"regex_findall\('(.*?)'\)", a)[0]
+                               for a in self.hash['ansible.builtin.command']['argv'] if 'regex_findall' in a), first.stdout)[0]
+        self.assertEqual(self.run_hash(answer, salt).stdout, first.stdout)
+        self.assertNotEqual(self.run_hash(answer.replace('horse', 'mouse'), salt).stdout, first.stdout)
+        # The hash that passlib makes for the same input.
+        known = self.run_hash('password: "Hello world!"\n', 'saltstring')
+        self.assertEqual(known.stdout.strip(), '$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJ'
+                                               'uesI68u4OTLiBFdcbYEdFCoEOfaS35inz1')
+
+    def test_unusable_passwords_are_refused_and_never_shown(self):
+        for answer, rc, expected in (
+                ('password: "elevenchars"\n', 0, 4), ('password: \n', 0, 4),
+                ('password: 0xD0BFD0B0D180D0BED0BBD18C  "\\320\\277\\320\\260"\n', 0, 4), ('not found\n', 44, 3)):
+            with self.subTest(answer=answer):
+                result = self.run_hash(answer, rc=rc)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (expected, '', ''))
+
+    def test_the_password_stays_on_the_control_machine(self):
+        command = self.hash['ansible.builtin.command']
+        self.assertEqual((self.hash['delegate_to'], self.hash['become'], self.hash['no_log']), ('localhost', False, True))
+        self.assertIs(command['expand_argument_vars'], False)
+        self.assertNotRegex(command['argv'][2], r'\{[{#%]')  # Jinja would change the script
+        tasks = self.play['pre_tasks'] + yaml.safe_load((ROLE / 'tasks/uye-mail-server.yml').read_text())
+        handling = [t for t in tasks if re.search(r'password_hash|\.stdout|security find|b64decode', json.dumps(t))]
+        self.assertEqual(len(handling), 3)
+        for task in handling:
+            self.assertIs(task.get('no_log'), True, task['name'])
+        for path in [*(ROOT / 'inventory').rglob('*.yml'), *(ROOT / 'playbooks').glob('*.yml')]:
+            if path.name != 'uye-mail-server.yml':
+                self.assertNotIn('uye_mail_server_password', path.read_text())
+
+    def test_a_group_without_a_password_is_never_listed(self):
+        names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]
+        self.assertLess(names.index('Install the mailbox password and the mail backup when enabled'),
+                        names.index('Install executor allowlist'))
+        self.assertEqual(DEFAULTS['uye_deploy_uye_mail_server_password_hash'], '')
+        self.assertIs(DEFAULTS['uye_deploy_uye_mail_server_enabled'], False)
+
+
+class MailAccessTest(unittest.TestCase):
+    HOST = yaml.safe_load((ROOT / 'inventory/host_vars/uye-home.yml').read_text())
+
+    def test_the_mail_name_has_a_certificate_and_a_local_address(self):
+        self.assertIn('mail.uye.rocks', yaml.safe_load((ROOT / 'roles/edge/defaults/main.yml').read_text())['edge_cert_domains'])
+        self.assertIn('mail.uye.rocks', self.HOST['wireguard_dnsmasq_internal_names'])
+
+    def test_mail_programs_connect_only_from_the_home_network_and_the_vpn(self):
+        rules = {(rule['port'], rule.get('src')) for rule in self.HOST['ufw_rules']}
+        for port in ('465', '993'):
+            self.assertEqual({src for p, src in rules if p == port}, {'192.168.1.0/24', '10.0.0.0/24'})
+            self.assertNotIn(self.HOST['wireguard_guest_subnet'], {src for p, src in rules if p == port})
 
 
 class PostgresOffsiteTest(unittest.TestCase):
@@ -870,7 +985,7 @@ class RecreateTest(unittest.TestCase):
 class TargetsTemplateTest(unittest.TestCase):
     def groups(self, **flags):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
-        order = ['postgres', 'uye_mail', 'keycloak', 'observability', 'telemetry', 'mongodb', 'rabbitmq']
+        order = ['postgres', 'uye_mail', 'uye_mail_server', 'keycloak', 'observability', 'telemetry', 'mongodb', 'rabbitmq']
         active = [catalog[f'uye_deploy_group_{name}'] for name in order if flags.get(name)]
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
@@ -881,14 +996,14 @@ class TargetsTemplateTest(unittest.TestCase):
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
-        targets = self.groups(postgres=True, uye_mail=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
+        targets = self.groups(postgres=True, uye_mail=True, uye_mail_server=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
                               uyepress=True, proxy_service=True, trawl=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
         self.assertEqual([group['name'] for group in targets['groups']],
-                         ['infra-postgres', 'uye-mail', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
+                         ['infra-postgres', 'uye-mail', 'uye-mail-server', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
                           'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service',
                           'infra-trawl', 'uye-gate', 'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 18)
+            self.assertEqual(len(executor.allowlist()), 19)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

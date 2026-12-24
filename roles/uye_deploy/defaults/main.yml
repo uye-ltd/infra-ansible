@@ -16,6 +16,7 @@ uye_deploy_postgres_offsite_access_key_id: ""
 uye_deploy_postgres_offsite_secret_access_key: ""
 uye_deploy_keycloak_enabled: false
 uye_deploy_uye_mail_enabled: false
+uye_deploy_uye_mail_server_enabled: false
 uye_deploy_observability_enabled: false
 uye_deploy_telemetry_enabled: false
 uye_deploy_mongodb_enabled: false
@@ -45,6 +46,8 @@ uye_deploy_lexikon_deepl_api_key: ""
 # Set only by playbooks/uye-mail.yml, from the control machine's Keychain.
 uye_deploy_uye_mail_smtp_login: ""
 uye_deploy_uye_mail_smtp_key: ""
+# Set only by playbooks/uye-mail-server.yml: a hash of the password in the control machine's Keychain.
+uye_deploy_uye_mail_server_password_hash: ""
 # Cloudflare Turnstile and the Google login of the realm uye. These two values are public; an empty one
 # switches its feature off. The secrets are set only by playbooks/keycloak.yml, from the Keychain.
 uye_deploy_keycloak_turnstile_site_key: ""
