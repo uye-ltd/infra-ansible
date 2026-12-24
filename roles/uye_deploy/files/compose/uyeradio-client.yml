@@ -1,0 +1,35 @@
+services:
+  uyeradio-client:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uyeradio docs/deployment.md. The image has the health check.
+    environment:
+      # Pages and the public API; /auth/ and the rest of /api/ go from infra-edge to uye-gate.
+      API_UPSTREAM: http://uyeradio-server:8020
+      ICECAST_UPSTREAM: http://uyeradio-icecast:8000
+    cap_drop: [ALL]
+    # nginx starts as root, binds port 80 and drops to its own user.
+    cap_add: [NET_BIND_SERVICE, CHOWN, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    mem_limit: 128m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    ports: ["127.0.0.1:8022:80"]
+    # uyeradio-net reaches the server and Icecast; uyeradio-public carries the loopback port for infra-edge.
+    networks: [radio, public]
+networks:
+  radio:
+    external: true
+    name: uyeradio-net
+  public:
+    external: true
+    name: uyeradio-public

@@ -123,6 +123,12 @@ uye_deploy_rabbitmq_enabled: true
 uye_deploy_uyepress_enabled: true
 # The admin area through Keycloak and uye-gate. A run without this flag stops instead of removing it.
 uye_deploy_uyepress_keycloak_login: true
+# Install with playbooks/uyeradio.yml (needs the Postgres tenant, the published images and ../uyeradio).
+uye_deploy_uyeradio_enabled: true
+# No music yet: the radio plays its fallback sound. The music disks are /data/russian_ark and
+# /data/terra_incognita. Which folders feed which channel is undecided; see the README, "uyeradio".
+uye_deploy_uyeradio_music_paths: []
+uye_deploy_uyeradio_playlist_rules: {}
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
 uye_deploy_proxy_service_enabled: true
 # Install with playbooks/trawl.yml (needs the published image). It also connects uyepress to TRAWL.

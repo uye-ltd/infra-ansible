@@ -14,7 +14,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `edge` | Cloudflare DNS certificate and renewal timer |
 | `wireguard` | WireGuard VPN server |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, uye-mail-server, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, infra-trawl, uye-gate, Lexikon and SHM applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, uye-mail-server, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, uyeradio, proxy-service, infra-trawl, uye-gate, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -257,6 +257,9 @@ ansible-playbook -i inventory/hosts.yml playbooks/uye-mail-server.yml
 ansible-playbook -i inventory/hosts.yml playbooks/uyepress.yml \
   -e uyepress_admin_password_hash='$argon2id$...' -e @../uyepress-app-env.yml
 
+# Internet radio (see "uyeradio" below for the order and for connecting the music)
+ansible-playbook -i inventory/hosts.yml playbooks/uyeradio.yml
+
 # Run everything at once (requires secrets/wireguard.yml)
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml
 ```
@@ -291,6 +294,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | infra-edge | always | nginx | none |
 | infra-portainer | always | portainer | none |
 | uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
+| uyeradio | `uye_deploy_uyeradio_enabled` | uyeradio-icecast, uyeradio-server, uyeradio-liquidsoap, uyeradio-client (`deploy.yml` workflow) | none |
 | proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
 | infra-trawl | `uye_deploy_trawl_enabled` | trawl, the browser-backed page fetcher | none |
 | uye-gate | `uye_deploy_uye_gate_enabled` | uye-gate, the login gateway (`deploy.yml` workflow) | none |
@@ -317,14 +321,15 @@ verifies. Telemetry manifests are rendered from templates with the host's
 the telemetry group enabled; see below), `observability.yml` (Grafana needs Keycloak's network and
 client secret), `telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
 `uyepress.yml` (needs the uyepress Postgres tenant). `uye-mail.yml` needs Keycloak and telemetry; see
-"uye-mail" for its order with infra-keycloak. `uye-mail-server.yml` comes after it. `uye-gate.yml` comes after `keycloak.yml`. Each
+"uye-mail" for its order with infra-keycloak. `uye-mail-server.yml` comes after it. `uye-gate.yml` comes after `keycloak.yml`,
+`uyeradio.yml` after `uye-gate.yml`. Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 
 **A changed manifest or environment.** The executor recreates a service only when its image changes.
 A playbook installs a new manifest under `/etc/uye-deploy/compose/`, but a running container keeps the
 old one until the next release. For uye-gate, the Lexikon backend, the uyepress server,
-uye-mail-server, filebrowser and postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
+uyeradio, uye-mail-server, filebrowser and postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
 with, or the environment file changed, any playbook with the role recreates the container with the same
 signed digest.
 
@@ -339,7 +344,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
-| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `UYEPRESS_CLIENT_SECRET` (only with the Keycloak login of uyepress), `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
+| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `UYEPRESS_CLIENT_SECRET` (only with the Keycloak login of uyepress), `UYERADIO_CLIENT_SECRET` (only with uyeradio), `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
 | `uye-mail/sasl_passwd` | Brevo SMTP login and key, copied from the Keychain of the control machine by `uye-mail.yml` |
 | `uye-mail-server/password` | SHA512-CRYPT hash of the mailbox password, made on the control machine by `uye-mail-server.yml`; optional and not managed: `uye-mail-server/aliases` |
@@ -351,8 +356,11 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `navidrome.env` | `ND_PASSWORDENCRYPTIONKEY`, copied once from the former checkout and never generated: another key makes the stored passwords unreadable (keep a copy outside the server) |
 | `plex/token` | the Plex server's own token for the exporter, written by `plex.yml` |
 | `proxy-service.env` | proxy-service settings: DSNs from the tenant passwords and `APP_ENCRYPTION_KEY` (generated once; keep a copy outside the server) |
-| `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` and the optional `UYEPRESS_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
+| `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` and the optional `UYEPRESS_CLIENT_SECRET` and `UYERADIO_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
+| `uyeradio.env` | uyeradio server settings: DSNs from the tenant passwords and `UYERADIO_STREAM_SECRET` (generated once) |
+| `uyeradio-icecast.env` | `UYERADIO_ICECAST_SOURCE_PASSWORD`, `UYERADIO_ICECAST_ADMIN_PASSWORD` |
+| `uyeradio-liquidsoap.env` | copies of the source password and the stream secret from the two files above |
 
 User specs are copied as root-owned snapshots from the control machine's sibling checkouts
 (`../infra-mongodb/mongodb/users/*.json` to `/etc/uye-deploy/mongodb/users/`,
@@ -454,7 +462,8 @@ Therefore run `keycloak.yml` first and merge the infra-keycloak release that nee
 If the executor runs between the two steps of the playbook, the group reports
 `unexpected or missing keys` once and recovers in the next cycle.
 `UYEPRESS_CLIENT_SECRET` is optional: it exists only while `uye_deploy_uyepress_keycloak_login` is on, and
-without it the job switches the client `uyepress` off.
+without it the job switches the client `uyepress` off. `UYERADIO_CLIENT_SECRET` and the client `uyeradio`
+follow `uye_deploy_uyeradio_enabled` in the same way.
 
 **Inviting a person.** `keycloak-invite.yml`, in a terminal, asks for the email and nothing else. It
 creates the user in the realm `uye`, grants `access` to Lexikon and lets Keycloak send a mail with a link
@@ -688,6 +697,85 @@ included, and recreates the server and the gate once each. Without that variable
 changes anything: a missing flag usually means an outdated checkout. A checkout from before the flag has no such
 check, so do not run one while the login is on. If it happened, a run of a current one repairs the server.
 
+### uyeradio
+
+Compose project `uyeradio`, the internet radio at `https://radio.uye.rocks`. The runtime contract is in
+[uyeradio, "Deployment"](https://github.com/uye-ltd/uyeradio/blob/main/docs/deployment.md). Networks:
+`uyeradio-net` (internal; the four containers) and `uyeradio-public` (client only; carries
+`127.0.0.1:8022`). The server also joins `postgres-net`, `auth-net` (Keycloak's keys), `gate-net` (uye-gate
+calls `http://uyeradio-server:8020`) and `telemetry-net` (metrics on 8020, traces to `alloy-gateway`).
+Volumes: `uyeradio_playlists` and `uyeradio_data` (covers and the avatar library). Neither needs a backup.
+
+`roles/uye_deploy/tasks/uyeradio.yml` prepares on every role run with the group enabled:
+
+- the secrets, each generated once: see the table above. No value has to be supplied by hand. Icecast,
+  liquidsoap and the server each get only their own;
+- `UYERADIO_CLIENT_SECRET` for Keycloak and the whole site `uyeradio` for uye-gate, both through the flag;
+- `/etc/uye-deploy/uyeradio/channels.json`, mounted into the server and liquidsoap;
+- `/etc/uye-deploy/uyeradio/rules/playlist-rules.json` from `uye_deploy_uyeradio_playlist_rules`. The server
+  reads it at every build; do not edit it on the server, the next run replaces it.
+
+A changed manifest, channel list or secret recreates only the containers that use it.
+
+**The channel list** belongs to uyeradio, `channels/channels.json`, and is in no image. There is no copy in
+this repository that could go out of date: every run fetches the checkout `../uyeradio` and takes the file
+from its `origin/main`, whatever branch is checked out there; without a connection it warns and uses the last
+known state. A release of uyeradio alone does not bring a changed list to the server. After such a merge run
+`uyeradio.yml`.
+
+**A release** changes the revision label and therefore the digest of all four images. The executor compares
+only digests, so it recreates all four containers and the stream stops for some seconds.
+
+Order for the first install, each playbook with `--check --diff` first:
+
+1. Merge `infra-postgres/postgres/tenants/uyeradio.conf`, update that checkout, run `postgres.yml`.
+2. Merge the infra-keycloak release with the client `uyeradio` and the uye-gate release with
+   `/auth/register`. The client stays disabled until step 5.
+3. Push `main` of uyeradio, wait for its CI and make the four GHCR packages public.
+4. Merge this repository's change, update the checkout, run `edge-prepare.yml` (certificate).
+5. `uyeradio.yml`. It recreates uye-gate once, so logins and the API of Lexikon and uyepress are away for
+   some seconds. It requires `ok`, a server that reaches its database and the channels of the list at
+   `http://127.0.0.1:8022`.
+6. Import the avatar library (below) and open the registration; the order is in uyeradio, "Deployment".
+7. Create the DNS record of `radio.uye.rocks`, then merge the infra-edge site last. This opens the site.
+
+**Avatar library.** Copy the pictures to a directory on the server that uid 10001 can read, then, once:
+
+```bash
+sudo docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --user 10001 \
+  -v uyeradio_data:/data -v /path/to/avatars:/import:ro \
+  -e UYERADIO_DATABASE__URL=postgresql+asyncpg://unused@localhost/unused \
+  "$(sudo docker inspect -f '{{.Config.Image}}' uyeradio-uyeradio-server-1)" \
+  python -m app.tools.import_avatars /import
+```
+
+**Connecting the music.** Not done yet: which folders feed which channel is undecided. Without music the
+channels play a fallback sound and everything else works. No release is needed later, only `host_vars`:
+
+1. Name the directories. They appear in both containers as `/music/<last part of the path>`, read-only. Files
+   and directories must be readable by everyone or by uid 10001.
+
+   ```yaml
+   uye_deploy_uyeradio_music_paths: [/data/russian_ark, /data/terra_incognita]
+   ```
+2. Give each channel its folders below `/music`. The keys are the slugs of the channel list; another key
+   stops the run.
+
+   ```yaml
+   uye_deploy_uyeradio_playlist_rules:
+     <slug>:
+       include: ["russian_ark/<folder>"]
+       exclude: ["*/samples/*"]
+   ```
+3. Run `uyeradio.yml`. New mounts recreate the server and liquidsoap once; changed rules recreate nothing.
+   The run stops if uid 10001 cannot read the music, then builds the playlists and prints the result for
+   each channel. `empty` means that no file matched; a wrong `include` fails the run and keeps the old playlist.
+
+Way back: revert infra-edge first. Then set the flag to `false` and run `keycloak.yml` with
+`-e uye_deploy_remove_groups=uyeradio`: it removes the site from uye-gate and the client secret, which
+switches the client off. The containers keep running until `sudo docker compose -p uyeradio down` on the
+server; the volumes stay.
+
 ### proxy-service
 
 Compose project `proxy-service`, reconciled after infra-postgres. Networks: `proxy-net` (internal;
@@ -729,8 +817,8 @@ its proxy group; `trawl.yml` with `--check --diff`, then without. A new version 
 
 Compose project `uye-gate`, the login gateway of the applications. The runtime contract is in the
 [uye-gate README](https://github.com/uye-ltd/uye-gate#runtime-contract). Networks: `auth-net` (Keycloak
-in both directions), `gate-net` (internal; backends: `http://lexikon-api:8000` and, with its Keycloak login,
-`http://uyepress-server:8010`), `postgres-net`,
+in both directions), `gate-net` (internal; backends: `http://lexikon-api:8000`, with its Keycloak login
+`http://uyepress-server:8010`, and `http://uyeradio-server:8020`), `postgres-net`,
 `telemetry-net` (metrics on 8000) and `uye-gate-public` for `127.0.0.1:8017`. `gate-net` belongs to the
 Lexikon group, because Lexikon's manifest names it.
 
