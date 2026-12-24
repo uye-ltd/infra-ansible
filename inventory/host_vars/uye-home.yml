@@ -7,6 +7,20 @@ ufw_rules:
     comment: infra-edge
   - port: "443"
     comment: infra-edge
+  # Mail programs, IMAP and submission: only the home network and the VPN without its guests
+  # (wireguard_guest_subnet). Port 25 is not here: Docker publishes it past ufw.
+  - port: "993"
+    src: 192.168.1.0/24
+    comment: infra-edge IMAP
+  - port: "993"
+    src: 10.0.0.0/24
+    comment: infra-edge IMAP
+  - port: "465"
+    src: 192.168.1.0/24
+    comment: infra-edge submission
+  - port: "465"
+    src: 10.0.0.0/24
+    comment: infra-edge submission
 
 # infra-edge TLS
 edge_cert_email: "igorlashkov23@gmail.com"
@@ -43,6 +57,7 @@ wireguard_dnsmasq_internal_names:
   - proxy.uye.rocks
   - auth.uye.rocks
   - plex.uye.rocks
+  - mail.uye.rocks
 # Keep the VPN upstream independent of the router's LAN DNS overrides.
 wireguard_upstream_dns: "8.8.8.8"
 wireguard_lan_dns_enabled: true
@@ -97,6 +112,9 @@ uye_deploy_keycloak_google_client_id: ""
 # Installed with playbooks/uye-mail.yml. If this is false, any other uye_deploy playbook drops the
 # group from targets.json and the relay is no longer updated.
 uye_deploy_uye_mail_enabled: true
+# Inbound mail. Install with playbooks/uye-mail-server.yml: until the password from the Keychain is on
+# the server, every other uye_deploy playbook stops.
+uye_deploy_uye_mail_server_enabled: true
 uye_deploy_observability_enabled: true
 uye_deploy_telemetry_enabled: true
 uye_deploy_mongodb_enabled: true

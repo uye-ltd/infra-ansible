@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up uye-mail-server to the second disk
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/uye-mail-server-backup
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+UMask=0077

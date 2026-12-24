@@ -13,4 +13,5 @@ edge_cert_domains:
   - proxy.uye.rocks
   - auth.uye.rocks
   - plex.uye.rocks
+  - mail.uye.rocks
 edge_exporter_image: docker.io/nginx/nginx-prometheus-exporter:1.5.4@sha256:a29a3292b9b539cdc21fae4d7d143fa337341e5891fd619c328086850b85cfbc

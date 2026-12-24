@@ -14,7 +14,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `edge` | Cloudflare DNS certificate and renewal timer |
 | `wireguard` | WireGuard VPN server |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, infra-trawl, uye-gate, Lexikon and SHM applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, uye-mail-server, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, proxy-service, infra-trawl, uye-gate, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -250,6 +250,9 @@ ansible-playbook -i inventory/hosts.yml playbooks/uye-gate.yml
 # Outbound mail relay (see "uye-mail" below for the order; reads the macOS Keychain)
 ansible-playbook -i inventory/hosts.yml playbooks/uye-mail.yml
 
+# Inbound mail server (see "uye-mail-server" below for the order; reads the macOS Keychain)
+ansible-playbook -i inventory/hosts.yml playbooks/uye-mail-server.yml
+
 # uyepress (first application service; see "uyepress" below for inputs and order)
 ansible-playbook -i inventory/hosts.yml playbooks/uyepress.yml \
   -e uyepress_admin_password_hash='$argon2id$...' -e @../uyepress-app-env.yml
@@ -279,6 +282,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 |---|---|---|---|
 | infra-postgres | `uye_deploy_postgres_enabled` | postgres, postgres-backup | tenant provision (blocking: failure rolls back) |
 | uye-mail | `uye_deploy_uye_mail_enabled` | uye-mail (outbound mail relay) | none |
+| uye-mail-server | `uye_deploy_uye_mail_server_enabled` | uye-mail-server (inbound mail, repository uye-mail) | none |
 | infra-keycloak | `uye_deploy_keycloak_enabled` | keycloak (keycloak-config is verified and pulled only) | `uye-keycloak-sync` |
 | infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana | none |
 | infra-telemetry | `uye_deploy_telemetry_enabled` | docker-proxy, alloy-gateway, docker-stats, alloy-node | none |
@@ -313,14 +317,14 @@ verifies. Telemetry manifests are rendered from templates with the host's
 the telemetry group enabled; see below), `observability.yml` (Grafana needs Keycloak's network and
 client secret), `telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
 `uyepress.yml` (needs the uyepress Postgres tenant). `uye-mail.yml` needs Keycloak and telemetry; see
-"uye-mail" for its order with infra-keycloak. `uye-gate.yml` comes after `keycloak.yml`. Each
+"uye-mail" for its order with infra-keycloak. `uye-mail-server.yml` comes after it. `uye-gate.yml` comes after `keycloak.yml`. Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 
 **A changed manifest or environment.** The executor recreates a service only when its image changes.
 A playbook installs a new manifest under `/etc/uye-deploy/compose/`, but a running container keeps the
-old one until the next release. For uye-gate, the Lexikon backend, the uyepress server and
-postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
+old one until the next release. For uye-gate, the Lexikon backend, the uyepress server,
+uye-mail-server, filebrowser and postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
 with, or the environment file changed, any playbook with the role recreates the container with the same
 signed digest.
 
@@ -338,6 +342,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `UYEPRESS_CLIENT_SECRET` (only with the Keycloak login of uyepress), `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
 | `uye-mail/sasl_passwd` | Brevo SMTP login and key, copied from the Keychain of the control machine by `uye-mail.yml` |
+| `uye-mail-server/password` | SHA512-CRYPT hash of the mailbox password, made on the control machine by `uye-mail-server.yml`; optional and not managed: `uye-mail-server/aliases` |
 | `mongodb.env` | `MONGO_ROOT_USERNAME=root`, `MONGO_ROOT_PASSWORD` |
 | `mongodb-users.env` | `MONGO_USER_<NAME>` per `infra-mongodb/mongodb/users/<name>.json` |
 | `rabbitmq.env` | `RABBITMQ_ADMIN_USER=admin`, `RABBITMQ_ADMIN_PASSWORD` |
@@ -535,6 +540,103 @@ Order for the first install:
 4. Merge the infra-keycloak release with the mail settings. The new image makes the executor recreate
    Keycloak with the new manifest, on `mail-net`, and only then the hook applies the realms. If it is
    merged before step 2, Keycloak runs, but no mail leaves it until its next release.
+
+### uye-mail-server
+
+Compose project `uye-mail-server`, the inbound mail server with the mailbox `admin@uye.rocks`. The runtime
+contract, the mail rules and the settings of the mail program are in the
+[server README](https://github.com/uye-ltd/uye-mail/tree/main/server). It comes from the same repository
+as the relay but is a release group of its own, so a failed update of one never rolls back the other.
+
+| Way in | Published by | Who can connect |
+|---|---|---|
+| 25 | Docker, IPv4 | the internet. Docker bypasses ufw, so `ufw status` does not show it and no ufw rule can close it |
+| 993 and 465 | infra-edge with TLS, to `127.0.0.1:10993` and `:10465` | the home network and the VPN, not its guests (`ufw_rules`) |
+
+`mail-inbound` (`172.22.4.0/24`) carries the published ports, DNS and spam checks; `mail-net` leads to the
+relay, `telemetry-net` carries metrics. Mail and state are in the volumes `uye-mail-server_mail` and
+`uye-mail-server_state`.
+
+**First install.** Every step can be repeated; run each playbook with `--check --diff` first.
+
+1. uye-mail is released and its GHCR package `uye-mail-server` is public; the playbook checks this.
+2. Store the mailbox password in the login Keychain of the control machine. It needs at least 12
+   characters: letters, digits, spaces and ASCII punctuation without a backslash. The command asks for it
+   twice and shows nothing; `-w` must stay the last option:
+
+   ```bash
+   security add-generic-password -U -a admin@uye.rocks -s uye-mail-admin-password -w
+   ```
+3. `uye-mail-server.yml`. The host inventory already turns the group on, so until this step has put the
+   password on the server, every other `uye_deploy` playbook stops with "password is missing".
+   `postgres.yml` would stop after it has stopped the executor timer. It also recreates filebrowser once,
+   to hide the backups.
+4. `edge-prepare.yml` adds `mail.uye.rocks` to the certificate. Do this before the infra-edge release
+   that listens on 465 and 993.
+5. Only the names in the LAN and VPN resolvers, then only the firewall rules. A full `wireguard.yml` is
+   not needed:
+
+   ```bash
+   ansible-playbook -i inventory/hosts.yml playbooks/wireguard.yml --tags dns
+   ansible-playbook -i inventory/hosts.yml playbooks/bootstrap.yml --tags ufw
+   ```
+6. After the tests inside the home network, forward TCP port 25 on the router to port 25 of the server
+   and change the DNS records:
+
+   | Record | Value |
+   |---|---|
+   | `A mail` | the same address as `press`; DNS only, not proxied |
+   | `MX @` | `10 mail.uye.rocks`, instead of the records of the old provider |
+   | `TXT @` (SPF) | remove the old provider a week later |
+
+**Password.** Only a hash leaves the control machine, and it reuses the installed salt, so a run with the
+same password changes nothing. To change the password, update the Keychain item with the command above
+and run `uye-mail-server.yml`; it recreates the container. Without access to the item the installed hash
+stays.
+
+**Aliases.** `privacy`, `postmaster` and `abuse` always exist. Further names are private, so Ansible does
+not manage them: write them, one per line and without the domain, into
+`/etc/uye-deploy/secrets/uye-mail-server/aliases` (root, 0600) on the server and restart the container.
+
+**Unknown addresses** reach `admin@` at first. To refuse them, set `CATCH_ALL: "off"` in
+`files/compose/uye-mail-server.yml`, merge and run `uye-mail-server.yml`. Look through the mail of the
+first month before that and add the addresses that are still in use as aliases.
+
+**Backup.** `uye-mail-server-backup.timer` writes all mail and state every night at 03:30 UTC to
+`/data/.mail-backups/uye-mail-server-<time>.tar.gz` (root only; the directory is hidden in filebrowser).
+Archives older than 14 days are removed after a successful run. An unmounted `/data`, or an empty or
+incomplete archive, is an error. Every run is in the journal of `uye-mail-server-backup.service` (in
+Loki `{job="journal", unit="uye-mail-server-backup.service"}`). The time of the last success is
+`uye_mail_server_backup_newest_timestamp_seconds` in `/var/lib/node-exporter/uye-mail-server-backup.prom`,
+0 if there was none. It reaches Prometheus only when alloy-node reads that directory (`textfile` in
+infra-telemetry).
+
+**Restore**, on the server. It replaces all current mail. The executor would start the container again, so
+its timer stops first:
+
+```bash
+sudo systemctl stop uye-deploy.timer uye-mail-server-backup.timer
+sudo flock /var/lib/uye-deploy/lock true   # waits for a running cycle
+c=uye-mail-server-uye-mail-server-1
+image=$(docker inspect --format '{{.Config.Image}}' $c)
+docker stop $c && docker rm $c
+for v in uye-mail-server_mail uye-mail-server_state; do
+  docker volume rm $v
+  docker volume create --label uye.owner=uye-mail-server --label uye.managed-by=infra-ansible $v
+done
+sudo gzip -dc /data/.mail-backups/uye-mail-server-<time>.tar.gz | docker run --rm -i --network none \
+  -v uye-mail-server_mail:/var/mail -v uye-mail-server_state:/var/mail-state "$image" restore
+sudo systemctl start uye-deploy.timer uye-mail-server-backup.timer   # the executor starts the server
+```
+
+The archive contains the queue. If it is old, read "Backup and restore" in the server README first:
+outgoing messages that waited then are sent again.
+
+**Way back.** Restore the old MX records first and remove the port forwarding; senders repeat for days,
+so nothing is lost. To remove the server, set `uye_deploy_uye_mail_server_enabled: false`, run
+`uye-deploy.yml -e uye_deploy_remove_groups=uye-mail-server`, then on the server
+`sudo systemctl disable --now uye-mail-server-backup.timer` and
+`docker stop uye-mail-server-uye-mail-server-1`. The volumes and the archives stay.
 
 ### uyepress
 
@@ -800,7 +902,8 @@ credential, issues the `edge-sites` certificate via DNS-01 and installs a system
 renewal timer. The `edge_cert_domains` role variable lists the certificate names.
 The `uye_deploy` executor runs the signed NGINX image using
 `/etc/uye-deploy/compose/edge.yml`. NGINX reads the same
-`infra-edge_certbot_certs` volume, and the host inventory opens TCP ports 80 and 443.
+`infra-edge_certbot_certs` volume, and the host inventory opens TCP ports 80 and 443, and 465 and 993
+for mail programs in the home network and the VPN.
 
 When adding an edge hostname, add it to `edge_cert_domains` and apply
 `edge-prepare.yml` to update the certificate. If the site requires new

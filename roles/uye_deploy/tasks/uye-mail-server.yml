@@ -1,0 +1,113 @@
+---
+# Password hash and nightly backup of the inbound mail server.
+# /etc/uye-deploy/secrets/uye-mail-server/password (root, 0600): one SHA512-CRYPT hash.
+# playbooks/uye-mail-server.yml makes it on the control machine; every other run has no value and
+# keeps the installed file. The optional file `aliases` beside it is not managed; see the README.
+- name: Require uye-mail-server dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_uye_mail_enabled | bool
+      - uye_deploy_keycloak_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+    fail_msg: uye-mail-server requires the uye-mail (relay), Keycloak (it owns mail-net) and telemetry release groups.
+
+- name: Create the uye-mail-server secret directory
+  ansible.builtin.file:
+    path: "{{ uye_deploy_uye_mail_server_password_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Record the mailbox password checksum before changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uye_mail_server_password_path }}"
+  register: uye_deploy_uye_mail_server_password_before
+
+- name: Store the hash of the mailbox password when supplied
+  ansible.builtin.copy:
+    content: "{{ uye_deploy_uye_mail_server_password_hash }}\n"
+    dest: "{{ uye_deploy_uye_mail_server_password_path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when: uye_deploy_uye_mail_server_password_hash | length > 0
+  diff: false
+  no_log: true
+
+- name: Record the mailbox password checksum after changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uye_mail_server_password_path }}"
+  register: uye_deploy_uye_mail_server_password_after
+
+- name: Require an installed mailbox password
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_uye_mail_server_password_after.stat.exists
+      - uye_deploy_uye_mail_server_password_after.stat.size > 0
+    fail_msg: >-
+      {{ uye_deploy_uye_mail_server_password_path }} is missing: run playbooks/uye-mail-server.yml on the
+      machine whose login Keychain holds uye-mail-admin-password, and allow access to it.
+    success_msg: the hash of the mailbox password is installed
+  when: not ansible_check_mode
+
+# For example another CATCH_ALL.
+- name: Recreate the deployed uye-mail-server with a changed manifest
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: uye-mail-server
+    uye_deploy_recreate_service: uye-mail-server
+    uye_deploy_recreate_manifest: uye-mail-server.yml
+    uye_deploy_recreate_env_changed: false
+
+- name: Check for the executor's rendered uye-mail-server manifest
+  ansible.builtin.stat:
+    path: /var/lib/uye-deploy/rendered/uye-mail-server-uye-mail-server.yml
+  register: uye_deploy_uye_mail_server_rendered
+
+# Compose does not see a change inside a mounted file, hence --force-recreate. Mail and queue are on
+# volumes and survive.
+- name: Recreate the deployed uye-mail-server with the changed password
+  ansible.builtin.command:
+    argv: [flock, -w, '900', /var/lib/uye-deploy/lock,
+           docker, compose, --project-name, uye-mail-server, --project-directory, /etc/uye-deploy/compose,
+           -f, /var/lib/uye-deploy/rendered/uye-mail-server-uye-mail-server.yml,
+           up, -d, --no-deps, --no-build, --pull, never, --force-recreate, --wait, --wait-timeout, '180', uye-mail-server]
+  when:
+    - not ansible_check_mode
+    - uye_deploy_uye_mail_server_rendered.stat.exists
+    - >-
+      uye_deploy_uye_mail_server_password_before.stat.checksum | default('')
+      != uye_deploy_uye_mail_server_password_after.stat.checksum | default('')
+  changed_when: true
+
+# The script creates /data/.mail-backups itself, after it has checked that the disk is mounted.
+- name: Create the directory for host metrics
+  ansible.builtin.file:
+    path: /var/lib/node-exporter
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the mail backup
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: uye-mail-server-backup, dest: /usr/local/libexec/uye-mail-server-backup, mode: '0755'}
+    - {src: uye-mail-server-backup.service, dest: /etc/systemd/system/uye-mail-server-backup.service, mode: '0644'}
+    - {src: uye-mail-server-backup.timer, dest: /etc/systemd/system/uye-mail-server-backup.timer, mode: '0644'}
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Enable the nightly mail backup
+  ansible.builtin.systemd_service:
+    name: uye-mail-server-backup.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: not ansible_check_mode

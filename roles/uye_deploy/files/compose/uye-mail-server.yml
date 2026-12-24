@@ -1,0 +1,66 @@
+services:
+  uye-mail-server:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uye-mail server/README.md. The image has the health check.
+    environment:
+      # Subnet of mail-inbound in vars/main.yml: infra-edge connects through its gateway.
+      INBOUND_SUBNET: 172.22.4.0/24
+      # "on": mail for every address of the domain reaches admin@. "off" refuses unknown addresses.
+      CATCH_ALL: "on"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    pids_limit: 256
+    # A stop takes about 20 seconds.
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    ports:
+      # The only port for the internet. Docker publishes it past ufw. IPv4 only: for IPv6 clients
+      # the server would see the address of the bridge.
+      - "0.0.0.0:25:25"
+      # Submission and IMAP without TLS, for infra-edge, which serves 465 and 993.
+      - "127.0.0.1:10465:10465"
+      - "127.0.0.1:10993:10993"
+    expose: ["9154"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "9154"
+      uye.telemetry.job: uye-mail-server
+    volumes:
+      - mail:/var/mail
+      # Queue, spam statistics and the certificate of port 25.
+      - state:/var/mail-state
+      # The password hash, written by tasks/uye-mail-server.yml, and the optional file `aliases`. A
+      # directory, so a replaced file is visible.
+      - type: bind
+        source: /etc/uye-deploy/secrets/uye-mail-server
+        target: /run/uye-mail
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [inbound, mail, telemetry]
+volumes:
+  mail:
+    external: true
+    name: uye-mail-server_mail
+  state:
+    external: true
+    name: uye-mail-server_state
+networks:
+  # Published ports, DNS and spam checks. The other two are internal, so the default route is here.
+  inbound:
+    external: true
+    name: mail-inbound
+  # To the relay, uye-mail:25.
+  mail:
+    external: true
+    name: mail-net
+  telemetry:
+    external: true
+    name: telemetry-net
