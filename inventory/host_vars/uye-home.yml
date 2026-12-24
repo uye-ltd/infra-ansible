@@ -91,7 +91,9 @@ uye_deploy_keycloak_enabled: true
 # Public values of Cloudflare Turnstile and the login with Google. Their secrets are in the login
 # Keychain of the control machine; README, "Turnstile and Google".
 uye_deploy_keycloak_turnstile_site_key: 0x4AAAAAAG-UaQtmtYQzu0J0
-uye_deploy_keycloak_google_client_id: 886472718993-ek2a4r9v8m6ql4n3lcac3c2srq9211il.apps.googleusercontent.com
+# Off: no current site uses the login with Google. The client and its Keychain item stay for a later
+# site; before turning it on, read infra-keycloak, README, "Turning Google on for one site".
+uye_deploy_keycloak_google_client_id: ""
 # Installed with playbooks/uye-mail.yml. If this is false, any other uye_deploy playbook drops the
 # group from targets.json and the relay is no longer updated.
 uye_deploy_uye_mail_enabled: true
