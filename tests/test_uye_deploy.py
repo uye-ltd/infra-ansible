@@ -168,6 +168,17 @@ class ReleasePolicyTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(module.DeployError, 'invalid commit SHA'):
                 module.valid_sha(value)
 
+    def test_cosign_exit_code_sets_the_reason_and_never_mutates(self):
+        self.mocks[2].side_effect = REAL_SIGNATURE
+        for code, reason in ((11, 'no image for main SHA yet: CI is running or failed'),
+                             (12, 'cosign failed (12)')):
+            failed = module.subprocess.CompletedProcess([], code, stdout='', stderr='')
+            with self.subTest(code=code), patch.object(module.subprocess, 'run', return_value=failed):
+                with self.assertRaises(module.DeployError) as caught:
+                    module.reconcile(group())
+                self.assertEqual(str(caught.exception), reason)
+                self.assertFalse(self.commands)
+
     def test_missing_sha_signature_never_mutates(self):
         self.mocks[2].side_effect = module.DeployError('signature rejected')
         with self.assertRaisesRegex(module.DeployError, 'signature rejected'):

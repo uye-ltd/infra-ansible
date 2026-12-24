@@ -20,6 +20,7 @@ SECRETS_DIR = Path("/etc/uye-deploy/secrets")
 LIBEXEC = Path("/usr/local/libexec")
 # 64 digits in a repository with the SHA-256 object format, such as infra-trawl.
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+COSIGN_NO_TAG = 11  # cosign's exit code when the image tag does not exist
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
@@ -39,6 +40,12 @@ ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/var/lib/uye-deploy", "L
 
 class DeployError(Exception):
     pass
+
+
+class CommandFailed(DeployError):
+    def __init__(self, command, code):
+        super().__init__(f"{command} failed ({code})")
+        self.code = code
 
 
 def trusted(path, is_dir=False):
@@ -73,7 +80,7 @@ def run(args, input_text=None, extra_env=None, allowed_env=()):
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise DeployError(f"{args[0]} unavailable or timed out") from exc
     if result.returncode:
-        raise DeployError(f"{args[0]} failed ({result.returncode})")
+        raise CommandFailed(args[0], result.returncode)
     return result.stdout
 
 
@@ -341,7 +348,12 @@ def reconcile(group, check=False):
     identity = f"https://github.com/{repo}/.github/workflows/{group['workflow']}@refs/heads/main"
     digests = {}
     for item in group["images"]:
-        current = signature(item["repo"], release, identity)
+        try:
+            current = signature(item["repo"], release, identity)
+        except CommandFailed as exc:
+            if exc.code == COSIGN_NO_TAG:
+                raise DeployError("no image for main SHA yet: CI is running or failed") from exc
+            raise
         if signature(item["repo"], "latest", identity) != current:
             raise DeployError("latest does not match main SHA")
         if signature(item["repo"], current, identity) != current:
