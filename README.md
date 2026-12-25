@@ -803,7 +803,8 @@ The images are `ghcr.io/uye-ltd/uyecast-{server,client}`, built and signed by `u
 
 **tg-alerter** posts Grafana's alerts to one Telegram chat. It publishes no port: Grafana calls
 `http://tg-alerter:8000/grafana` on `tg-alerter-net` (internal, owned by the observability group, so Grafana
-starts without tg-alerter), and `tg-alerter-egress` reaches Telegram. Both sides get the webhook secret from
+starts without tg-alerter), and `tg-alerter-egress` reaches Telegram, at an address fixed in its manifest: the
+one from DNS does not answer from the home network. Both sides get the webhook secret from
 `/etc/uye-deploy/secrets/grafana-tg-alerter-secret`. The bot token and the chat id come from a file outside
 the repository, needed on the first run:
 
