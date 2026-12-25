@@ -739,15 +739,14 @@ Order for the first install, each playbook with `--check --diff` first:
 6. Import the avatar library (below) and open the registration; the order is in uyeradio, "Deployment".
 7. Create the DNS record of `radio.uye.rocks`, then merge the infra-edge site last. This opens the site.
 
-**Avatar library.** Copy the pictures to a directory on the server that uid 10001 can read, then, once:
+**Avatar library.** The pictures are in no repository. With their directory on the control machine, once:
 
 ```bash
-sudo docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --user 10001 \
-  -v uyeradio_data:/data -v /path/to/avatars:/import:ro \
-  -e UYERADIO_DATABASE__URL=postgresql+asyncpg://unused@localhost/unused \
-  "$(sudo docker inspect -f '{{.Config.Image}}' uyeradio-uyeradio-server-1)" \
-  python -m app.tools.import_avatars /import
+ansible-playbook -i inventory/hosts.yml playbooks/uyeradio-avatars.yml -e uyeradio_avatars=/path/to/avatars
 ```
+
+It copies them to a temporary directory on the server, imports them in the running server image without a
+network and removes the copy. Running it again changes nothing.
 
 **Connecting the music.** Not done yet: which folders feed which channel is undecided. Without music the
 channels play a fallback sound and everything else works. No release is needed later, only `host_vars`:
