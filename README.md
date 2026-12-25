@@ -796,7 +796,8 @@ Runtime contract: its `docs/deployment.md`. Networks: `uyecast-net` (internal; c
 `uyecast-public` (client only; carries `127.0.0.1:8018`), and for the server `postgres-net`, `auth-net`,
 `gate-net`, `telemetry-net` (metrics on 8030 as job `uyecast`) and `rabbitmq-net`. No volumes; back up the
 database `uyecast`, which also holds the covers. `uye_deploy_uyecast_catalog_enabled` gives the server the
-schema `published` of the database `uyecat`, read as `uyecast_app`; it is off while uyecat has no data here.
+schema `published` of the database `uyecat`, read as `uyecast_app`. `uyecat-schema.yml` creates that schema
+from the checkout `../uyecat`; without data in it the search finds nothing.
 
 The images are `ghcr.io/uye-ltd/uyecast-{server,client}`, built and signed by `uye-ltd/uyecast`.
 
@@ -813,25 +814,29 @@ tg_alerter_app_env:
 ```
 
 **Rollout across the repositories**, each playbook with `--check --diff` first. Update the sibling checkouts
-before a playbook. Both flags are on in `host_vars`, so once this repository is updated every playbook with the
-role needs everything of steps 1 to 4; until then run the playbooks from the previous `main`.
+before a playbook. The flag of uyecast is on in `host_vars`, so once this repository is updated every playbook
+with the role needs steps 1 to 4; until then run the playbooks from the previous `main`. tg-alerter does not
+hold up the rest: its flag stays off until step 11.
 
-1. Images: push `main` of uyecast and of tg-alerter, wait for CI, make the three GHCR packages public.
+1. Images: push `main` of uyecast, wait for CI, make both GHCR packages public.
 2. Tenants: merge infra-postgres `uyecast.conf` and `uyecat.conf`, run `postgres.yml`. The tenant `uyecast`
-   must exist before uyecat's migration grants: without the role it grants nothing and still succeeds.
+   must exist before uyecat's migration grants: without the role it grants nothing and still succeeds. Then
+   `uyecat-schema.yml`, again after every uyecat release with a migration.
 3. RabbitMQ: merge the infra-rabbitmq release with the topology and the users `uyecast` and `uyeradio`, run
    `rabbitmq.yml`.
 4. Keycloak: merge the infra-keycloak release with the client `uyecast`. Its job reports `off, no secret`.
-5. Merge this repository. Run `tg-alerter.yml -e @/path/outside/repo/tg-alerter.yml`; it also installs the
-   inputs of uyecast and uyeradio, recreates uye-gate once (logins are away for some seconds) and gives Grafana
-   its secret and network. Then merge the infra-observability release with the alert rules.
-6. `uyecast.yml`. It requires `ok`, a server that reaches its database and the client on `127.0.0.1:8018`.
+5. Merge this repository.
+6. `uyecast.yml`. It also installs the inputs of uyeradio, recreates uye-gate once (logins are away for some
+   seconds) and gives Grafana the webhook secret and network. It requires `ok`, a server that reaches its database and the client on `127.0.0.1:8018`.
 7. uyeradio: merge its release with the broker, then run `uyeradio.yml`.
 8. Edge and DNS last: `edge-prepare.yml` (certificate), `wireguard.yml --tags dns`, then merge the infra-edge
    site.
 9. In Keycloak give the role `editor` of the client `uyecast` to an account that has a second factor.
 10. Signed in as that editor, send the channel list and the ready days to the radio once: in the browser
     console on `https://cast.uye.rocks`, `await fetch('/api/v1/days/send', {method: 'POST'})`.
+11. Alerts: push `main` of tg-alerter, make its package public, run
+    `tg-alerter.yml -e @/path/outside/repo/tg-alerter.yml`, set its flag in `host_vars` to `true`, then merge
+    the infra-observability release with the alert rules.
 
 **Way back**, in reverse. Revert the infra-edge site first. uyecast: set its flag to `false` and run
 `keycloak.yml -e uye_deploy_remove_groups=uyecast`; this removes the site from uye-gate and the client secret,

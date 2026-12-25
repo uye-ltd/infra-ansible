@@ -1,0 +1,103 @@
+---
+# Bring the database `uyecat` to the schema of the checkout ../uyecat, as uyecat_owner. No data is copied.
+# uyecat has no release on the server: its migrations run on the control machine through an SSH tunnel to
+# the loopback port of Postgres. Requires uv, the uyecat and uyecast tenants (postgres.yml): the last
+# migrations let uyecast_app read the schema `published`. Safe to rerun.
+#
+#   ansible-playbook -i inventory/hosts.yml playbooks/uyecat-schema.yml [-e uyecat_checkout=/path] --check
+- name: Migrate the uyecat catalogue database
+  hosts: servers
+  become: true
+  gather_facts: false
+  vars:
+    uyecat_checkout: "{{ playbook_dir }}/../../uyecat"
+    uyecat_tunnel_port: 25432
+    uyecat_ssh_target: "{{ hostvars[inventory_hostname].ansible_user }}@{{ hostvars[inventory_hostname].ansible_host }}"
+    uyecat_command: [uv, run, --frozen, --no-dev, uyecat, db]
+  tasks:
+    - name: Read the tenant passwords
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/secrets/postgres-tenants.env
+      register: uyecat_tenants
+      no_log: true
+
+    - name: Extract the password of the owner
+      ansible.builtin.set_fact:
+        uyecat_owner_password: >-
+          {{ (uyecat_tenants.content | b64decode
+              | regex_findall('(?m)^TENANT_UYECAT_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+        uyecat_reader_present: "{{ 'TENANT_UYECAST_APP_PASSWORD=' in (uyecat_tenants.content | b64decode) }}"
+      no_log: true
+
+    - name: Require both tenants
+      ansible.builtin.assert:
+        that:
+          - uyecat_owner_password | length == 64
+          - uyecat_reader_present | bool
+        fail_msg: Merge infra-postgres postgres/tenants/{uyecat,uyecast}.conf and run playbooks/postgres.yml first.
+        success_msg: tenants present
+
+    - name: Migrate through the tunnel
+      delegate_to: localhost
+      become: false
+      environment:
+        UYECAT_DB_URL: "postgresql+asyncpg://uyecat_owner:{{ uyecat_owner_password }}@127.0.0.1:{{ uyecat_tunnel_port }}/uyecat"
+      block:
+        - name: Create a directory for the tunnel's control socket
+          ansible.builtin.tempfile:
+            state: directory
+            path: /tmp
+            prefix: uyecat.
+          register: uyecat_tunnel
+          changed_when: false
+          check_mode: false
+
+        - name: Open the tunnel
+          # A background ssh keeps the pipes of the task open, so its output goes nowhere.
+          ansible.builtin.shell: >-
+            ssh -fNM -S {{ (uyecat_tunnel.path ~ '/ssh') | quote }} -o ExitOnForwardFailure=yes
+            -L 127.0.0.1:{{ uyecat_tunnel_port }}:127.0.0.1:5432 {{ uyecat_ssh_target | quote }}
+            >/dev/null 2>&1
+          changed_when: false
+          check_mode: false
+
+        - name: Read the installed revision
+          ansible.builtin.command:
+            argv: "{{ uyecat_command + ['current'] }}"
+            chdir: "{{ uyecat_checkout }}"
+          register: uyecat_before
+          changed_when: false
+          check_mode: false
+
+        - name: Apply the migrations
+          ansible.builtin.command:
+            argv: "{{ uyecat_command + ['upgrade'] }}"
+            chdir: "{{ uyecat_checkout }}"
+          when: not ansible_check_mode
+          changed_when: false
+
+        - name: Read the revision after the migrations
+          ansible.builtin.command:
+            argv: "{{ uyecat_command + ['current'] }}"
+            chdir: "{{ uyecat_checkout }}"
+          register: uyecat_after
+          changed_when: uyecat_after.stdout != uyecat_before.stdout
+          check_mode: false
+
+        - name: Report the revision
+          ansible.builtin.debug:
+            msg: "before: {{ uyecat_before.stdout | trim | default('empty', true) }}; after: {{ uyecat_after.stdout | trim | default('empty', true) }}"
+      always:
+        - name: Close the tunnel
+          ansible.builtin.command:
+            argv: [ssh, -S, "{{ uyecat_tunnel.path }}/ssh", -O, exit, "{{ uyecat_ssh_target }}"]
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Remove the directory of the control socket
+          ansible.builtin.file:
+            path: "{{ uyecat_tunnel.path }}"
+            state: absent
+          changed_when: false
+          check_mode: false

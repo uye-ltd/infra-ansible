@@ -132,10 +132,11 @@ uye_deploy_uyeradio_music_paths: []
 uye_deploy_uyeradio_playlist_rules: {}
 # Install with playbooks/uyecast.yml (needs the Postgres tenant, the RabbitMQ user and the published images).
 uye_deploy_uyecast_enabled: true
-# The track catalogue of uyecat: turn on once uyecat has data in production and has granted uyecast_app.
-uye_deploy_uyecast_catalog_enabled: false
-# Install with playbooks/tg-alerter.yml (needs the published image, the bot token and the chat id).
-uye_deploy_tg_alerter_enabled: true
+# The track catalogue of uyecat (playbooks/uyecat-schema.yml). It is empty until uyecat has data in production.
+uye_deploy_uyecast_catalog_enabled: true
+# Not installed yet: turn on with the first run of playbooks/tg-alerter.yml (needs the published image, the
+# bot token and the chat id).
+uye_deploy_tg_alerter_enabled: false
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
 uye_deploy_proxy_service_enabled: true
 # Install with playbooks/trawl.yml (needs the published image). It also connects uyepress to TRAWL.
