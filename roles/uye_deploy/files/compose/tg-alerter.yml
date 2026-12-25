@@ -27,6 +27,9 @@ services:
       uye.telemetry.port: "8000"
       uye.telemetry.job: tg-alerter
     networks: [alerts, egress, telemetry]
+    # The address that DNS gives for the Bot API does not answer from the home network; this one of
+    # Telegram does. TLS still checks the name. When alerts stop, look here first.
+    extra_hosts: ["api.telegram.org:149.154.167.220"]
 networks:
   # Grafana calls http://tg-alerter:8000/grafana.
   alerts:
