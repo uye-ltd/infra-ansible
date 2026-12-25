@@ -1,0 +1,89 @@
+---
+# Install or update tg-alerter, which posts Grafana's alerts to Telegram: networks, its environment
+# (roles/uye_deploy/tasks/tg-alerter.yml), Grafana's secret and network, then the signed release.
+# Safe to rerun.
+#
+# The first run needs the bot token and the chat id, from a file outside the repository; later runs keep them:
+#   -e @/path/outside/repo/tg-alerter.yml   # tg_alerter_app_env: {TG_ALERTER_BOT_TOKEN: ..., TG_ALERTER_CHAT_ID: ...}
+- name: Install trusted tg-alerter release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_observability_enabled: true
+    uye_deploy_tg_alerter_enabled: true
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without a published image or without its
+    # inputs makes every executor cycle report an error.
+    - name: Look for the published signed image
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               https://github.com/uye-ltd/tg-alerter/.github/workflows/deploy.yml@refs/heads/main,
+               ghcr.io/uye-ltd/tg-alerter:latest]
+      environment:
+        HOME: /var/lib/uye-deploy
+      register: tg_alerter_published
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed image
+      ansible.builtin.assert:
+        that: tg_alerter_published.rc == 0
+        fail_msg: >-
+          ghcr.io/uye-ltd/tg-alerter must be published by tg-alerter main, signed and public. Push it, wait
+          for CI and make the package public first.
+        success_msg: the image is published and signed
+
+    - name: Look for the installed inputs
+      ansible.builtin.command:
+        argv: [grep, -q, "^{{ item }}=.", /etc/uye-deploy/secrets/tg-alerter.env]
+      loop: [TG_ALERTER_BOT_TOKEN, TG_ALERTER_CHAT_ID]
+      register: tg_alerter_installed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the bot token and the chat id
+      ansible.builtin.assert:
+        that: item.rc == 0 or tg_alerter_app_env | default({}) | dict2items | selectattr('key', 'equalto', item.item) | list | length == 1
+        fail_msg: "{{ item.item }} is missing: pass -e @file with tg_alerter_app_env on the first run"
+        success_msg: "{{ item.item }} present"
+      loop: "{{ tg_alerter_installed.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Pull the release in advance
+      ansible.builtin.command:
+        argv: [docker, pull, --quiet, "ghcr.io/uye-ltd/tg-alerter:latest"]
+      changed_when: false
+  roles:
+    - uye_deploy
+  tasks:
+    # A first --check does not write targets.json, so the executor does not know the group yet.
+    - name: Read the installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: tg_alerter_targets
+
+    - name: Apply the signed tg-alerter release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: tg-alerter
+      when: >-
+        not ansible_check_mode or
+        'tg-alerter' in (tg_alerter_targets.content | b64decode | from_json).groups | map(attribute='name')
+
+    # Ready means that Telegram accepted the token; it does not prove access to the chat.
+    - name: Require tg-alerter to reach Telegram
+      ansible.builtin.command:
+        argv: [docker, exec, tg-alerter-tg-alerter-1, python, -c,
+               "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5)"]
+      register: tg_alerter_ready
+      until: tg_alerter_ready.rc == 0
+      retries: 5
+      delay: 5
+      changed_when: false
+      when: not ansible_check_mode

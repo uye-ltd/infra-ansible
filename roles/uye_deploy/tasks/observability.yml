@@ -13,5 +13,18 @@
   loop:
     - /etc/uye-deploy/secrets/grafana-admin-password
     - /etc/uye-deploy/secrets/grafana-secret-key
+    - "{{ uye_deploy_tg_alerter_webhook_secret_path }}"
   loop_control:
     loop_var: uye_deploy_secret_file
+
+# A new network or secret of Grafana does not wait for its next release.
+- name: Recreate the deployed Grafana when its manifest changed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: infra-observability
+    uye_deploy_recreate_service: grafana
+    uye_deploy_recreate_manifest: grafana.yml
+    uye_deploy_recreate_secret: >-
+      {% for name, path in (uye_deploy_group_observability.images | selectattr('key', 'equalto', 'grafana')
+      | first).secrets.items() %}{{ name }}={{ path }} {% endfor %}
+    uye_deploy_recreate_env_changed: false

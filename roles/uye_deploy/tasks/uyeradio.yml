@@ -2,14 +2,15 @@
 # Inputs of the radio. Every container gets only the secrets it needs, in files of root with mode 0600
 # under /etc/uye-deploy/secrets:
 #   uyeradio.env             server: managed settings with the DSNs of the uyeradio Postgres tenant,
-#                            enforced every run, and the stream secret, generated once
+#                            enforced every run (the broker password is that of rabbitmq-users.env),
+#                            and the stream secret, generated once
 #   uyeradio-icecast.env     source and admin password, generated once
 #   uyeradio-liquidsoap.env  copies of the source password and the stream secret
 # The client secret of the login is seeded by tasks/keycloak.yml and used by tasks/uye-gate.yml.
 #
 # /etc/uye-deploy/uyeradio is mounted read-only as /etc/uyeradio:
-#   channels.json                the channel list from main of uyeradio, taken from the checkout next to
-#                                infra-ansible. No image contains it and no copy is kept here, so after a
+#   channels.json                the default channel list, until uyecast sends its own: from main of
+#                                uyeradio, taken from the checkout next to infra-ansible. No image contains it and no copy is kept here, so after a
 #                                change of the list run playbooks/uyeradio.yml
 #   rules/playlist-rules.json    uye_deploy_uyeradio_playlist_rules
 - name: Require uyeradio dependencies
@@ -20,7 +21,10 @@
       - uye_deploy_telemetry_enabled | bool
       - uye_deploy_lexikon_enabled | bool
       - uye_deploy_uye_gate_enabled | bool
-    fail_msg: uyeradio requires the Postgres, Keycloak, telemetry, Lexikon (it owns gate-net) and uye-gate release groups.
+      - uye_deploy_rabbitmq_enabled | bool
+    fail_msg: >-
+      uyeradio requires the Postgres, Keycloak, telemetry, Lexikon (it owns gate-net), uye-gate and RabbitMQ
+      release groups.
 
 # From the remote branch, so neither the checked out branch nor local edits matter.
 - name: Update origin/main of the uyeradio checkout
@@ -71,14 +75,15 @@
       - uye_deploy_uyeradio_slugs | length > 0
       - uye_deploy_uyeradio_slugs | unique | length == uye_deploy_uyeradio_slugs | length
       - uye_deploy_uyeradio_playlist_rules is mapping
-      - uye_deploy_uyeradio_playlist_rules.keys() | list | difference(uye_deploy_uyeradio_slugs) | length == 0
+      # A rule may name a channel that only uyecast has; the playlist build refuses unknown channels.
+      - uye_deploy_uyeradio_playlist_rules.keys() | reject('match', '^[a-z0-9-]+$') | list | length == 0
       - >-
         uye_deploy_uyeradio_music_paths | reject('match', '^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$') | list | length == 0
       - >-
         uye_deploy_uyeradio_music_paths | map('basename') | unique | length == uye_deploy_uyeradio_music_paths | length
     fail_msg: >-
       The slugs of channels.json must be unique; uye_deploy_uyeradio_playlist_rules must be a mapping with
-      slugs of {{ uye_deploy_uyeradio_slugs | join(', ') }} as keys; uye_deploy_uyeradio_music_paths must be
+      channel slugs as keys; uye_deploy_uyeradio_music_paths must be
       absolute paths with different last parts.
     success_msg: uyeradio inputs valid
 
@@ -137,6 +142,36 @@
   when: not ansible_check_mode
   no_log: true
 
+# Seeded by tasks/rabbitmq.yml from ../infra-rabbitmq/rabbitmq/users/uyeradio.user.
+- name: Check the RabbitMQ user secret file for uyeradio
+  ansible.builtin.stat:
+    path: /etc/uye-deploy/secrets/rabbitmq-users.env
+  register: uye_deploy_uyeradio_broker_stat
+
+- name: Read the RabbitMQ user secret file for uyeradio
+  ansible.builtin.slurp:
+    src: /etc/uye-deploy/secrets/rabbitmq-users.env
+  register: uye_deploy_uyeradio_broker_raw
+  when: uye_deploy_uyeradio_broker_stat.stat.exists or not ansible_check_mode
+  no_log: true
+
+- name: Extract the broker password of uyeradio without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uyeradio_broker_password: >-
+      {{ (uye_deploy_uyeradio_broker_raw.content | default('') | b64decode
+          | regex_findall('(?m)^RABBITMQ_USER_UYERADIO=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Require the RabbitMQ user of uyeradio
+  ansible.builtin.assert:
+    that: uye_deploy_uyeradio_broker_password | length == 64
+    fail_msg: >-
+      RABBITMQ_USER_UYERADIO is missing: merge infra-rabbitmq rabbitmq/users/uyeradio.user, keep that
+      checkout next to infra-ansible and run playbooks/rabbitmq.yml
+    success_msg: uyeradio broker password present
+  when: not ansible_check_mode
+  no_log: true
+
 - name: Seed the uyeradio secrets once
   ansible.builtin.include_tasks: seed-env.yml
   vars:
@@ -162,7 +197,7 @@
   loop: "{{ uye_deploy_uyeradio_managed_env | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
-  when: uye_deploy_uyeradio_app_password | length == 64
+  when: uye_deploy_uyeradio_app_password | length == 64 and uye_deploy_uyeradio_broker_password | length == 64
   no_log: true
 
 # On a first --check these files were only simulated, so there is nothing to copy.

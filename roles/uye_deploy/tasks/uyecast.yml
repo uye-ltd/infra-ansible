@@ -1,0 +1,132 @@
+---
+# Root-owned 0600 /etc/uye-deploy/secrets/uyecast.env, read by the server through Compose env_file.
+#   managed    DSNs from the uyecast Postgres tenant, the broker password from rabbitmq-users.env and fixed
+#              settings; enforced every run
+#   catalogue  the DSN of uyecat, only with uye_deploy_uyecast_catalog_enabled
+# The client secret of the login is seeded by tasks/keycloak.yml and used by tasks/uye-gate.yml.
+- name: Require uyecast dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_postgres_enabled | bool
+      - uye_deploy_keycloak_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+      - uye_deploy_lexikon_enabled | bool
+      - uye_deploy_uye_gate_enabled | bool
+      - uye_deploy_rabbitmq_enabled | bool
+    fail_msg: >-
+      uyecast requires the Postgres, Keycloak, telemetry, Lexikon (it owns gate-net), uye-gate and RabbitMQ
+      release groups.
+
+- name: Record the uyecast environment checksum before changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uyecast_env_path }}"
+  register: uye_deploy_uyecast_env_before
+
+- name: Check the secret files that uyecast reads
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/uye-deploy/secrets/postgres-tenants.env
+    - /etc/uye-deploy/secrets/rabbitmq-users.env
+  register: uye_deploy_uyecast_inputs
+
+- name: Read the secret files that uyecast reads
+  ansible.builtin.slurp:
+    src: "{{ item.item }}"
+  loop: "{{ uye_deploy_uyecast_inputs.results }}"
+  loop_control:
+    label: "{{ item.item | basename }}"
+  when: item.stat.exists or not ansible_check_mode
+  register: uye_deploy_uyecast_raw
+  no_log: true
+
+- name: Extract uyecast secrets without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uyecast_owner_password: >-
+      {{ (uye_deploy_uyecast_raw.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYECAST_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uyecast_app_password: >-
+      {{ (uye_deploy_uyecast_raw.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYECAST_APP_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uyecast_broker_password: >-
+      {{ (uye_deploy_uyecast_raw.results[1].content | default('') | b64decode
+          | regex_findall('(?m)^RABBITMQ_USER_UYECAST=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Check that every uyecast secret is present
+  ansible.builtin.set_fact:
+    uye_deploy_uyecast_complete: >-
+      {{ [uye_deploy_uyecast_owner_password, uye_deploy_uyecast_app_password, uye_deploy_uyecast_broker_password]
+         | map('length') | list == [64, 64, 64] }}
+  no_log: true
+
+# In check mode a secret may be missing because it was not seeded for real.
+- name: Require the uyecast Postgres tenant and RabbitMQ user
+  ansible.builtin.assert:
+    that: uye_deploy_uyecast_complete | bool
+    fail_msg: >-
+      TENANT_UYECAST_* or RABBITMQ_USER_UYECAST is missing: merge infra-postgres postgres/tenants/uyecast.conf
+      and infra-rabbitmq rabbitmq/users/uyecast.user, keep those checkouts next to infra-ansible and run
+      playbooks/postgres.yml and playbooks/rabbitmq.yml
+    success_msg: uyecast secrets present
+  when: not ansible_check_mode
+
+- name: Write managed uyecast settings
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uyecast_env_path }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uye_deploy_uyecast_managed_env | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: uye_deploy_uyecast_complete | bool
+  no_log: true
+
+- name: Set or remove the catalogue of uyecast
+  ansible.builtin.blockinfile:
+    path: "{{ uye_deploy_uyecast_env_path }}"
+    marker: "# {mark} catalogue"
+    block: |
+      {% for name, value in uye_deploy_uyecast_catalog_env.items() %}
+      {{ name }}='{{ value }}'
+      {% endfor %}
+    state: "{{ (uye_deploy_uyecast_catalog_enabled | bool) | ternary('present', 'absent') }}"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  when: uye_deploy_uyecast_complete | bool
+  no_log: true
+
+- name: Record the uyecast environment checksum after changes
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uyecast_env_path }}"
+  register: uye_deploy_uyecast_env_after
+
+- name: Render trusted uyecast server Compose manifest
+  ansible.builtin.template:
+    src: compose/uyecast-server.yml.j2
+    dest: /etc/uye-deploy/compose/uyecast-server.yml
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Recreate the deployed uyecast containers when needed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: uyecast
+    uye_deploy_recreate_service: "uyecast-{{ item.service }}"
+    uye_deploy_recreate_manifest: "uyecast-{{ item.service }}.yml"
+    uye_deploy_recreate_text: "{{ item.text }}"
+    uye_deploy_recreate_env_changed: >-
+      {{ item.service == 'server' and
+         uye_deploy_uyecast_env_before.stat.checksum | default('') != uye_deploy_uyecast_env_after.stat.checksum | default('') }}
+  loop:
+    - {service: server, text: "{{ lookup('ansible.builtin.template', 'compose/uyecast-server.yml.j2') }}"}
+    - {service: client, text: "{{ lookup('ansible.builtin.file', 'compose/uyecast-client.yml') }}"}
+  loop_control:
+    label: "{{ item.service }}"

@@ -87,6 +87,8 @@ uye_deploy_group_observability:
         GRAFANA_SECRET_KEY: /etc/uye-deploy/secrets/grafana-secret-key
         # Created by tasks/keycloak.yml, which also gives it to the realm configuration.
         GRAFANA_OAUTH_CLIENT_SECRET: /etc/uye-deploy/secrets/grafana-oauth-client-secret
+        # Created by tasks/observability.yml; tasks/tg-alerter.yml gives tg-alerter the same value.
+        GRAFANA_TG_ALERTER_SECRET: /etc/uye-deploy/secrets/grafana-tg-alerter-secret
 
 uye_deploy_group_telemetry:
   name: infra-telemetry
@@ -163,6 +165,28 @@ uye_deploy_group_uyeradio:
        manifest: uyeradio-liquidsoap.yml, template: true, health: healthy}
     - {key: client, repo: ghcr.io/uye-ltd/uyeradio-client, project: uyeradio, service: uyeradio-client,
        manifest: uyeradio-client.yml, health: healthy}
+
+# Programme scheduler of the radio. The server deploys before the client, whose upstream it is.
+# The repository whose deploy.yml signs both images; only this line changes when it is renamed.
+uye_deploy_uyecast_github_repo: uye-ltd/uyebroadcast
+uye_deploy_group_uyecast:
+  name: uyecast
+  github_repo: "{{ uye_deploy_uyecast_github_repo }}"
+  workflow: deploy.yml
+  images:
+    - {key: server, repo: ghcr.io/uye-ltd/uyecast-server, project: uyecast, service: uyecast-server,
+       manifest: uyecast-server.yml, template: true, health: healthy}
+    - {key: client, repo: ghcr.io/uye-ltd/uyecast-client, project: uyecast, service: uyecast-client,
+       manifest: uyecast-client.yml, health: healthy}
+
+# Grafana's alerts to a Telegram chat (tasks/tg-alerter.yml).
+uye_deploy_group_tg_alerter:
+  name: tg-alerter
+  github_repo: uye-ltd/tg-alerter
+  workflow: deploy.yml
+  images:
+    - {key: server, repo: ghcr.io/uye-ltd/tg-alerter, project: tg-alerter, service: tg-alerter,
+       manifest: tg-alerter.yml, health: healthy}
 
 # Proxy registry for other services. It needs its Postgres tenant, so it follows infra-postgres.
 uye_deploy_group_proxy_service:
@@ -262,6 +286,13 @@ uye_deploy_networks:
   # the other one.
   - {name: uyeradio-net, owner: uyeradio, internal: true}
   - {name: uyeradio-public, owner: uyeradio, internal: false}
+  # uyecast: client<->server only (no egress); the client's published port needs the other one.
+  - {name: uyecast-net, owner: uyecast, internal: true}
+  - {name: uyecast-public, owner: uyecast, internal: false}
+  # Grafana posts its alerts to http://tg-alerter:8000 (no egress). Grafana's manifest needs the network,
+  # so Grafana's group owns it: it exists also without tg-alerter. tg-alerter-egress reaches Telegram.
+  - {name: tg-alerter-net, owner: infra-observability, internal: true}
+  - {name: tg-alerter-egress, owner: tg-alerter, internal: false}
   # proxy-service: consumers join proxy-net (no egress) and call http://proxy-service:8000;
   # proxy-egress carries its proxy checks and the published loopback port.
   - {name: proxy-net, owner: proxy-service, internal: true}
@@ -301,6 +332,8 @@ uye_deploy_resource_owner_enabled:
   infra-portainer: true
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
   uyeradio: "{{ uye_deploy_uyeradio_enabled | bool }}"
+  uyecast: "{{ uye_deploy_uyecast_enabled | bool }}"
+  tg-alerter: "{{ uye_deploy_tg_alerter_enabled | bool }}"
   proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
   infra-trawl: "{{ uye_deploy_trawl_enabled | bool }}"
   uye-gate: "{{ uye_deploy_uye_gate_enabled | bool }}"
@@ -356,6 +389,8 @@ uye_deploy_uyeradio_managed_env:
   UYERADIO_ALLOWED_HOSTS: '["radio.uye.rocks","uyeradio-server"]'
   UYERADIO_KEYCLOAK__ISSUER: https://auth.uye.rocks/realms/uye
   UYERADIO_KEYCLOAK__INTERNAL_URL: http://keycloak:8080/realms/uye
+  # The exchange with uyecast.
+  UYERADIO_BROKER__URL: "amqp://uyeradio:{{ uye_deploy_uyeradio_broker_password }}@rabbitmq:5672/"
   UYERADIO_ICECAST_STATUS_URL: http://uyeradio-icecast:8000/status-json.xsl
   UYERADIO_PLAYLIST_RULES_FILE: /etc/uyeradio/rules/playlist-rules.json
   # The exporter uses the URL as it is, so it needs the path.
@@ -364,6 +399,34 @@ uye_deploy_uyeradio_managed_env:
 uye_deploy_uyeradio_config_dir: /etc/uye-deploy/uyeradio
 # On the control machine, next to infra-ansible. Source of the channel list.
 uye_deploy_uyeradio_checkout: "{{ playbook_dir }}/../../uyeradio"
+
+# uyecast (tasks/uyecast.yml). Managed values are rewritten every run. The catalogue DSN is beside them,
+# only with uye_deploy_uyecast_catalog_enabled.
+uye_deploy_uyecast_env_path: /etc/uye-deploy/secrets/uyecast.env
+uye_deploy_uyecast_managed_env:
+  UYECAST_ENVIRONMENT: production
+  UYECAST_DATABASE__URL: "postgresql+asyncpg://uyecast_app:{{ uye_deploy_uyecast_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/uyecast"
+  UYECAST_DATABASE__MIGRATION_URL: "postgresql+psycopg://uyecast_owner:{{ uye_deploy_uyecast_owner_password }}@postgres:5432/uyecast"
+  UYECAST_BROKER__URL: "amqp://uyecast:{{ uye_deploy_uyecast_broker_password }}@rabbitmq:5672/"
+  # uye-gate sends the public name; the client passes on what it gets.
+  UYECAST_ALLOWED_HOSTS: '["cast.uye.rocks","uyecast-server"]'
+  UYECAST_KEYCLOAK__ISSUER: https://auth.uye.rocks/realms/uye
+  UYECAST_KEYCLOAK__INTERNAL_URL: http://keycloak:8080/realms/uye
+  # The exporter uses the URL as it is, so it needs the path.
+  UYECAST_OTLP_ENDPOINT: http://alloy-gateway:4318/v1/traces
+# The published schema of uyecat, read with the same app role.
+uye_deploy_uyecast_catalog_env:
+  UYECAST_CATALOG__URL: "postgresql+asyncpg://uyecast_app:{{ uye_deploy_uyecast_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/uyecat"
+
+# tg-alerter (tasks/tg-alerter.yml). The webhook secret is Grafana's; the bot token and the chat id come
+# from the operator.
+uye_deploy_tg_alerter_env_path: /etc/uye-deploy/secrets/tg-alerter.env
+uye_deploy_tg_alerter_webhook_secret_path: /etc/uye-deploy/secrets/grafana-tg-alerter-secret
+# What the operator's tg_alerter_app_env may set.
+uye_deploy_tg_alerter_operator_keys:
+  - TG_ALERTER_BOT_TOKEN
+  - TG_ALERTER_CHAT_ID
+  - TG_ALERTER_MESSAGE_THREAD_ID
 
 # Keycloak secret files (tasks/keycloak.yml). files/uye-keycloak-sync reads keycloak-config.env.
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env
@@ -427,6 +490,15 @@ uye_deploy_uye_gate_uyeradio_env:
   APP_SITES__UYERADIO__CLIENT_ID: uyeradio
   APP_SITES__UYERADIO__CLIENT_SECRET: "{{ uye_deploy_uye_gate_uyeradio_secret }}"
   APP_SITES__UYERADIO__MAX_BODY_BYTES: "8388608"
+# The site of the scheduler, only with uye_deploy_uyecast_enabled. A login needs a second factor (level 2).
+# The largest upload is a cover: 11 MiB, as at infra-edge.
+uye_deploy_uye_gate_uyecast_env:
+  APP_SITES__UYECAST__HOST: cast.uye.rocks
+  APP_SITES__UYECAST__UPSTREAM: http://uyecast-server:8030
+  APP_SITES__UYECAST__CLIENT_ID: uyecast
+  APP_SITES__UYECAST__CLIENT_SECRET: "{{ uye_deploy_uye_gate_uyecast_secret }}"
+  APP_SITES__UYECAST__ACR_VALUES: "2"
+  APP_SITES__UYECAST__MAX_BODY_BYTES: "11534336"
 
 # filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml.
 uye_deploy_filebrowser_database_dir: /var/lib/filebrowser/database

@@ -1,8 +1,8 @@
 ---
 # Install or update the radio: volumes, networks, secrets, the channel list and the playlist rules
 # (roles/uye_deploy/tasks/uyeradio.yml), its client in Keycloak and its site in uye-gate, then the signed
-# release. Requires the uyeradio Postgres tenant (postgres.yml), the infra-keycloak release with the client
-# uyeradio and the checkout ../uyeradio. Safe to rerun.
+# release. Requires the uyeradio Postgres tenant (postgres.yml), the infra-rabbitmq release with the user
+# uyeradio, the infra-keycloak release with the client uyeradio and the checkout ../uyeradio. Safe to rerun.
 #
 # Run it also after a change of the channel list on main of uyeradio, of the music paths or of the playlist
 # rules in host_vars. The radio works without music; see the README, "uyeradio".
@@ -60,6 +60,14 @@
       vars:
         uye_deploy_apply_target: infra-postgres
 
+    # Creates the user and the queues before the server connects.
+    - name: Apply the signed RabbitMQ release with the user of the radio
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-rabbitmq
+
     # The role has given the realm configuration the client secret; its hook switches the client on.
     - name: Apply the realm configuration with the client of the radio
       ansible.builtin.include_role:
@@ -98,11 +106,12 @@
       register: uyeradio_channels
       when: not ansible_check_mode
 
-    - name: Require the channels of the list
+    # uyecast owns the list: channels.json is only the default until its first list arrives.
+    - name: Require channels
       ansible.builtin.assert:
-        that: uyeradio_channels.json.channels | map(attribute='slug') | sort == uye_deploy_uyeradio_slugs | sort
-        fail_msg: The server does not serve the channels of channels.json.
-        success_msg: "channels: {{ uye_deploy_uyeradio_slugs | join(', ') }}"
+        that: uyeradio_channels.json.channels | length > 0
+        fail_msg: The server serves no channel.
+        success_msg: "channels: {{ uyeradio_channels.json.channels | map(attribute='slug') | join(', ') }}"
       when: not ansible_check_mode
 
     # Without music these three have nothing to do.

@@ -33,6 +33,11 @@ uye_deploy_uyeradio_music_paths: []
 # Playlist rules by channel slug, for example {<slug>: {include: [<path under /music>]}}. A channel
 # without a rule gets no generated playlist. Keys: uyeradio, server/docs/radio.md.
 uye_deploy_uyeradio_playlist_rules: {}
+# Also adds the login of the scheduler: the client secret in Keycloak and the site of uye-gate.
+uye_deploy_uyecast_enabled: false
+# true gives uyecast the track catalogue of uyecat. Off while uyecat has no data in production.
+uye_deploy_uyecast_catalog_enabled: false
+uye_deploy_tg_alerter_enabled: false
 uye_deploy_proxy_service_enabled: false
 # true also connects the uyepress server to TRAWL.
 uye_deploy_trawl_enabled: false

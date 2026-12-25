@@ -44,9 +44,9 @@ EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]+")
 ID_KEY = "KC_BOOTSTRAP_ADMIN_CLIENT_ID"
 SECRET_KEYS = ("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", "UYE_CONFIG_CLIENT_SECRET", "GRAFANA_CLIENT_SECRET",
                "LEXIKON_CLIENT_SECRET")
-# Generated here too, but only with uye_deploy_uyepress_keycloak_login or uye_deploy_uyeradio_enabled.
-# Without its secret the job leaves the client disabled.
-OPTIONAL_SECRET_KEYS = ("UYEPRESS_CLIENT_SECRET", "UYERADIO_CLIENT_SECRET")
+# Generated here too, but only with uye_deploy_uyepress_keycloak_login, uye_deploy_uyeradio_enabled or
+# uye_deploy_uyecast_enabled. Without its secret the job leaves the client disabled.
+OPTIONAL_SECRET_KEYS = ("UYEPRESS_CLIENT_SECRET", "UYERADIO_CLIENT_SECRET", "UYECAST_CLIENT_SECRET")
 # Issued by Cloudflare and Google. Both values of a pair or none: without them the job leaves the
 # feature off, and refuses to run when the realm allows registration without Turnstile.
 OPTIONAL_PAIRS = (("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"), ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"))

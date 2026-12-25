@@ -38,13 +38,19 @@ services:
         uid: "472"
         gid: "0"
         mode: "0400"
+      # Read by the alert contact point, not by a GF_* setting.
+      - source: grafana_tg_alerter_secret
+        target: grafana_tg_alerter_secret
+        uid: "472"
+        gid: "0"
+        mode: "0400"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 60s
-    networks: [observability, auth]
+    networks: [observability, auth, alerts]
 # The executor passes these from /etc/uye-deploy/secrets/grafana-* through its own process
 # environment (targets.json "secrets"); they never appear in the container environment.
 secrets:
@@ -54,6 +60,8 @@ secrets:
     environment: GRAFANA_SECRET_KEY
   grafana_oauth_client_secret:
     environment: GRAFANA_OAUTH_CLIENT_SECRET
+  grafana_tg_alerter_secret:
+    environment: GRAFANA_TG_ALERTER_SECRET
 volumes:
   grafana-data:
     external: true
@@ -66,3 +74,7 @@ networks:
   auth:
     external: true
     name: auth-net
+  # http://tg-alerter:8000, where the alerts go.
+  alerts:
+    external: true
+    name: tg-alerter-net

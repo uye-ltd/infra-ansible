@@ -353,9 +353,10 @@ class PlaybookTest(unittest.TestCase):
             'uye_deploy_secret_env_keys'].strip()[2:-2]
         env = jinja2.Environment()
         env.filters.update(bool=bool, ternary=lambda value, yes, no: yes if value else no)
-        flags = {'UYEPRESS_CLIENT_SECRET': 'uye_deploy_uyepress_keycloak_login', 'UYERADIO_CLIENT_SECRET': 'uye_deploy_uyeradio_enabled'}
+        flags = {'UYEPRESS_CLIENT_SECRET': 'uye_deploy_uyepress_keycloak_login', 'UYERADIO_CLIENT_SECRET': 'uye_deploy_uyeradio_enabled',
+                 'UYECAST_CLIENT_SECRET': 'uye_deploy_uyecast_enabled'}
         self.assertEqual(set(flags), set(module.OPTIONAL_SECRET_KEYS))
-        for wanted in ((), ('UYEPRESS_CLIENT_SECRET',), ('UYERADIO_CLIENT_SECRET',), tuple(flags)):
+        for wanted in ((), *((name,) for name in flags), tuple(flags)):
             with self.subTest(wanted):
                 seeded = env.compile_expression(expression)(**{flag: name in wanted for name, flag in flags.items()})
                 self.assertEqual({'GRAFANA_CLIENT_SECRET', *seeded}, {*module.SECRET_KEYS, *wanted})

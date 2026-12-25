@@ -43,7 +43,7 @@ services:
         bind:
           create_host_path: false
 {% endfor %}
-    networks: [radio, postgres, auth, gate, telemetry]
+    networks: [radio, postgres, auth, gate, telemetry, rabbitmq]
 volumes:
   playlists:
     external: true
@@ -69,3 +69,7 @@ networks:
   telemetry:
     external: true
     name: telemetry-net
+  # The exchange with uyecast, at rabbitmq:5672.
+  rabbitmq:
+    external: true
+    name: rabbitmq-net
