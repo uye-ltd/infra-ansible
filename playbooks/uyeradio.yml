@@ -1,0 +1,144 @@
+---
+# Install or update the radio: volumes, networks, secrets, the channel list and the playlist rules
+# (roles/uye_deploy/tasks/uyeradio.yml), its client in Keycloak and its site in uye-gate, then the signed
+# release. Requires the uyeradio Postgres tenant (postgres.yml), the infra-rabbitmq release with the user
+# uyeradio, the infra-keycloak release with the client uyeradio and the checkout ../uyeradio. Safe to rerun.
+#
+# Run it also after a change of the channel list on main of uyeradio, of the music paths or of the playlist
+# rules in host_vars. The radio works without music; see the README, "uyeradio".
+- name: Install trusted uyeradio release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_uyeradio_enabled: true
+    uyeradio_images: [icecast, server, liquidsoap, client]
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without published images makes
+    # every executor cycle report an error.
+    - name: Look for the published signed images
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               https://github.com/uye-ltd/uyeradio/.github/workflows/deploy.yml@refs/heads/main,
+               "ghcr.io/uye-ltd/uyeradio-{{ item }}:latest"]
+      environment:
+        HOME: /var/lib/uye-deploy
+      loop: "{{ uyeradio_images }}"
+      register: uyeradio_published
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed images
+      ansible.builtin.assert:
+        that: uyeradio_published.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+        fail_msg: >-
+          ghcr.io/uye-ltd/uyeradio-{{ '{' ~ uyeradio_images | join(',') ~ '}' }} must be published by uyeradio
+          main, signed and public. Push it, wait for CI and make the four packages public first.
+        success_msg: the four images are published and signed
+
+    # The executor gives one pull 180 seconds.
+    - name: Pull the release in advance
+      ansible.builtin.command:
+        argv: [docker, pull, --quiet, "ghcr.io/uye-ltd/uyeradio-{{ item }}:latest"]
+      loop: "{{ uyeradio_images }}"
+      changed_when: false
+  roles:
+    - uye_deploy
+  tasks:
+    # A first --check does not write targets.json, so the executor does not know the group yet.
+    - name: Read the installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: uyeradio_targets
+
+    # Creates the database and the roles before the server runs its migrations.
+    - name: Provision the uyeradio Postgres tenant through the signed Postgres release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-postgres
+
+    # Creates the user and the queues before the server connects.
+    - name: Apply the signed RabbitMQ release with the user of the radio
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-rabbitmq
+
+    # The role has given the realm configuration the client secret; its hook switches the client on.
+    - name: Apply the realm configuration with the client of the radio
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-keycloak
+
+    - name: Apply the signed uyeradio release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: uyeradio
+      when: >-
+        not ansible_check_mode or
+        'uyeradio' in (uyeradio_targets.content | b64decode | from_json).groups | map(attribute='name')
+
+    # The container's health check does not cover the database, and the client does not pass /ready on.
+    - name: Require the radio to reach its database
+      ansible.builtin.command:
+        argv: [docker, exec, uyeradio-uyeradio-server-1, python, -c,
+               "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8020/ready', timeout=5)"]
+      register: uyeradio_ready
+      until: uyeradio_ready.rc == 0
+      retries: 10
+      delay: 3
+      changed_when: false
+      when: not ansible_check_mode
+
+    # Through the client, as infra-edge does.
+    - name: Read the channels that the radio serves
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8022/api/v1/public/channels
+        return_content: true
+      register: uyeradio_channels
+      when: not ansible_check_mode
+
+    # uyecast owns the list: channels.json is only the default until its first list arrives.
+    - name: Require channels
+      ansible.builtin.assert:
+        that: uyeradio_channels.json.channels | length > 0
+        fail_msg: The server serves no channel.
+        success_msg: "channels: {{ uyeradio_channels.json.channels | map(attribute='slug') | join(', ') }}"
+      when: not ansible_check_mode
+
+    # Without music these three have nothing to do.
+    - name: Look for music that the radio cannot read
+      ansible.builtin.command:
+        argv: [docker, exec, uyeradio-uyeradio-server-1,
+               find, /music, -maxdepth, '3', '!', -readable, -print, -quit]
+      register: uyeradio_unreadable
+      changed_when: false
+      when: not ansible_check_mode and uye_deploy_uyeradio_music_paths | length > 0
+
+    - name: Require readable music
+      ansible.builtin.assert:
+        that: uyeradio_unreadable.stdout | length == 0
+        fail_msg: "uid 10001 cannot read {{ uyeradio_unreadable.stdout }}; give others read access on the server."
+      when: uyeradio_unreadable is not skipped
+
+    # The server also does it at its start and every day. The log has a line `playlist_built` for each
+    # channel with a rule. A wrong include fails the command and leaves the old playlist in place.
+    - name: Build the playlists
+      ansible.builtin.command:
+        argv: [docker, exec, uyeradio-uyeradio-server-1, python, -m, app.tools.build_playlists]
+      register: uyeradio_playlists
+      changed_when: "'\"written\"' in uyeradio_playlists.stdout ~ uyeradio_playlists.stderr"
+      when: not ansible_check_mode and uye_deploy_uyeradio_playlist_rules | length > 0
+
+    - name: Report the playlists
+      ansible.builtin.debug:
+        msg: "{{ uyeradio_playlists.stdout_lines + uyeradio_playlists.stderr_lines }}"
+      when: uyeradio_playlists is not skipped

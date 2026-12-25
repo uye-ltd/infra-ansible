@@ -1,0 +1,317 @@
+---
+# Inputs of the radio. Every container gets only the secrets it needs, in files of root with mode 0600
+# under /etc/uye-deploy/secrets:
+#   uyeradio.env             server: managed settings with the DSNs of the uyeradio Postgres tenant,
+#                            enforced every run (the broker password is that of rabbitmq-users.env),
+#                            and the stream secret, generated once
+#   uyeradio-icecast.env     source and admin password, generated once
+#   uyeradio-liquidsoap.env  copies of the source password and the stream secret
+# The client secret of the login is seeded by tasks/keycloak.yml and used by tasks/uye-gate.yml.
+#
+# /etc/uye-deploy/uyeradio is mounted read-only as /etc/uyeradio:
+#   channels.json                the default channel list, until uyecast sends its own: from main of
+#                                uyeradio, taken from the checkout next to infra-ansible. No image contains it and no copy is kept here, so after a
+#                                change of the list run playbooks/uyeradio.yml
+#   rules/playlist-rules.json    uye_deploy_uyeradio_playlist_rules
+- name: Require uyeradio dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_postgres_enabled | bool
+      - uye_deploy_keycloak_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+      - uye_deploy_lexikon_enabled | bool
+      - uye_deploy_uye_gate_enabled | bool
+      - uye_deploy_rabbitmq_enabled | bool
+    fail_msg: >-
+      uyeradio requires the Postgres, Keycloak, telemetry, Lexikon (it owns gate-net), uye-gate and RabbitMQ
+      release groups.
+
+# From the remote branch, so neither the checked out branch nor local edits matter.
+- name: Update origin/main of the uyeradio checkout
+  ansible.builtin.command:
+    argv: [git, -C, "{{ uye_deploy_uyeradio_checkout }}", fetch, --quiet, origin, +refs/heads/main:refs/remotes/origin/main]
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+  delegate_to: localhost
+  become: false
+  register: uye_deploy_uyeradio_fetch
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Warn that the channel list may be old
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: git fetch in {{ uye_deploy_uyeradio_checkout }} failed. The channel list comes from the
+      last known origin/main and may be old.
+  when: uye_deploy_uyeradio_fetch.rc != 0
+
+- name: Read the channel list from main of uyeradio
+  ansible.builtin.command:
+    argv: [git, -C, "{{ uye_deploy_uyeradio_checkout }}", show, origin/main:channels/channels.json]
+  delegate_to: localhost
+  become: false
+  register: uye_deploy_uyeradio_list
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Require the channel list
+  ansible.builtin.assert:
+    that: uye_deploy_uyeradio_list.rc == 0
+    fail_msg: >-
+      {{ uye_deploy_uyeradio_checkout }} has no channels/channels.json on origin/main: clone uyeradio next
+      to infra-ansible and push its main first.
+    success_msg: channel list found
+
+- name: Read the slugs of the channels
+  ansible.builtin.set_fact:
+    uye_deploy_uyeradio_channels: "{{ uye_deploy_uyeradio_list.stdout }}\n"
+    uye_deploy_uyeradio_slugs: "{{ (uye_deploy_uyeradio_list.stdout | from_json).channels | map(attribute='slug') | list }}"
+
+- name: Require valid channels, playlist rules and music paths
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_uyeradio_slugs | length > 0
+      - uye_deploy_uyeradio_slugs | unique | length == uye_deploy_uyeradio_slugs | length
+      - uye_deploy_uyeradio_playlist_rules is mapping
+      # A rule may name a channel that only uyecast has; the playlist build refuses unknown channels.
+      - uye_deploy_uyeradio_playlist_rules.keys() | reject('match', '^[a-z0-9-]+$') | list | length == 0
+      - >-
+        uye_deploy_uyeradio_music_paths | reject('match', '^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$') | list | length == 0
+      - >-
+        uye_deploy_uyeradio_music_paths | map('basename') | unique | length == uye_deploy_uyeradio_music_paths | length
+    fail_msg: >-
+      The slugs of channels.json must be unique; uye_deploy_uyeradio_playlist_rules must be a mapping with
+      channel slugs as keys; uye_deploy_uyeradio_music_paths must be
+      absolute paths with different last parts.
+    success_msg: uyeradio inputs valid
+
+- name: Look for the music on the server
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ uye_deploy_uyeradio_music_paths }}"
+  register: uye_deploy_uyeradio_music
+
+- name: Require the music directories
+  ansible.builtin.assert:
+    that: item.stat.isdir | default(false)
+    fail_msg: "{{ item.item }} of uye_deploy_uyeradio_music_paths is not a directory on the server"
+  loop: "{{ uye_deploy_uyeradio_music.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Record the uyeradio environment checksums before changes
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ uye_deploy_uyeradio_env_paths.values() | list }}"
+  register: uye_deploy_uyeradio_env_before
+
+- name: Check Postgres tenant secret file for uyeradio
+  ansible.builtin.stat:
+    path: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_uyeradio_tenant_stat
+
+- name: Read Postgres tenant secret file for uyeradio
+  ansible.builtin.slurp:
+    src: /etc/uye-deploy/secrets/postgres-tenants.env
+  register: uye_deploy_uyeradio_tenant_raw
+  when: uye_deploy_uyeradio_tenant_stat.stat.exists or not ansible_check_mode
+  no_log: true
+
+- name: Extract uyeradio tenant passwords without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uyeradio_owner_password: >-
+      {{ (uye_deploy_uyeradio_tenant_raw.content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYERADIO_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uyeradio_app_password: >-
+      {{ (uye_deploy_uyeradio_tenant_raw.content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYERADIO_APP_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+# In check mode the tenant may be missing because its passwords were not seeded for real.
+- name: Require the uyeradio Postgres tenant
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_uyeradio_owner_password | length == 64
+      - uye_deploy_uyeradio_app_password | length == 64
+    fail_msg: >-
+      TENANT_UYERADIO_* passwords are missing: merge infra-postgres postgres/tenants/uyeradio.conf,
+      keep that checkout next to infra-ansible and run playbooks/postgres.yml first
+    success_msg: uyeradio tenant passwords present
+  when: not ansible_check_mode
+  no_log: true
+
+# Seeded by tasks/rabbitmq.yml from ../infra-rabbitmq/rabbitmq/users/uyeradio.user.
+- name: Check the RabbitMQ user secret file for uyeradio
+  ansible.builtin.stat:
+    path: /etc/uye-deploy/secrets/rabbitmq-users.env
+  register: uye_deploy_uyeradio_broker_stat
+
+- name: Read the RabbitMQ user secret file for uyeradio
+  ansible.builtin.slurp:
+    src: /etc/uye-deploy/secrets/rabbitmq-users.env
+  register: uye_deploy_uyeradio_broker_raw
+  when: uye_deploy_uyeradio_broker_stat.stat.exists or not ansible_check_mode
+  no_log: true
+
+- name: Extract the broker password of uyeradio without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uyeradio_broker_password: >-
+      {{ (uye_deploy_uyeradio_broker_raw.content | default('') | b64decode
+          | regex_findall('(?m)^RABBITMQ_USER_UYERADIO=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Require the RabbitMQ user of uyeradio
+  ansible.builtin.assert:
+    that: uye_deploy_uyeradio_broker_password | length == 64
+    fail_msg: >-
+      RABBITMQ_USER_UYERADIO is missing: merge infra-rabbitmq rabbitmq/users/uyeradio.user, keep that
+      checkout next to infra-ansible and run playbooks/rabbitmq.yml
+    success_msg: uyeradio broker password present
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Seed the uyeradio secrets once
+  ansible.builtin.include_tasks: seed-env.yml
+  vars:
+    uye_deploy_secret_env_path: "{{ item.path }}"
+    uye_deploy_secret_env_keys: "{{ item.names }}"
+  loop:
+    - path: "{{ uye_deploy_uyeradio_env_paths.server }}"
+      names: [UYERADIO_STREAM_SECRET]
+    - path: "{{ uye_deploy_uyeradio_env_paths.icecast }}"
+      names: [UYERADIO_ICECAST_SOURCE_PASSWORD, UYERADIO_ICECAST_ADMIN_PASSWORD]
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+- name: Write managed uyeradio settings
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uyeradio_env_paths.server }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uye_deploy_uyeradio_managed_env | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: uye_deploy_uyeradio_app_password | length == 64 and uye_deploy_uyeradio_broker_password | length == 64
+  no_log: true
+
+# On a first --check these files were only simulated, so there is nothing to copy.
+- name: Check seeded uyeradio secrets
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ uye_deploy_uyeradio_env_paths.icecast }}"
+    - "{{ uye_deploy_uyeradio_env_paths.server }}"
+  register: uye_deploy_uyeradio_seeded
+
+- name: Read seeded uyeradio secrets
+  ansible.builtin.slurp:
+    src: "{{ item.item }}"
+  loop: "{{ uye_deploy_uyeradio_seeded.results }}"
+  loop_control:
+    label: "{{ item.item | basename }}"
+  when: item.stat.exists or not ansible_check_mode
+  register: uye_deploy_uyeradio_seeded_raw
+  no_log: true
+
+- name: Extract the secrets of liquidsoap without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uyeradio_source_password: >-
+      {{ (uye_deploy_uyeradio_seeded_raw.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^UYERADIO_ICECAST_SOURCE_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uyeradio_stream_secret: >-
+      {{ (uye_deploy_uyeradio_seeded_raw.results[1].content | default('') | b64decode
+          | regex_findall('(?m)^UYERADIO_STREAM_SECRET=([0-9a-f]{64})$')) | first | default('') }}
+  no_log: true
+
+- name: Require valid seeded uyeradio secrets
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_uyeradio_source_password | length == 64
+      - uye_deploy_uyeradio_stream_secret | length == 64
+    fail_msg: A uyeradio secret file is damaged; every secret must be 64 lowercase hex characters.
+    success_msg: uyeradio secrets valid
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Write the secrets of liquidsoap
+  ansible.builtin.copy:
+    content: |
+      UYERADIO_ICECAST_SOURCE_PASSWORD={{ uye_deploy_uyeradio_source_password }}
+      UYERADIO_STREAM_SECRET={{ uye_deploy_uyeradio_stream_secret }}
+    dest: "{{ uye_deploy_uyeradio_env_paths.liquidsoap }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - uye_deploy_uyeradio_source_password | length == 64
+    - uye_deploy_uyeradio_stream_secret | length == 64
+  diff: false
+  no_log: true
+
+- name: Record the uyeradio environment checksums after changes
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ uye_deploy_uyeradio_env_paths.values() | list }}"
+  register: uye_deploy_uyeradio_env_after
+
+- name: Create the uyeradio configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - "{{ uye_deploy_uyeradio_config_dir }}"
+    - "{{ uye_deploy_uyeradio_config_dir }}/rules"
+
+# Readable by everyone: the containers run as uid 10001.
+- name: Install the channel list and the playlist rules
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ uye_deploy_uyeradio_config_dir }}/{{ item.file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {file: channels.json, content: "{{ uye_deploy_uyeradio_channels }}"}
+    - {file: rules/playlist-rules.json, content: "{{ uye_deploy_uyeradio_playlist_rules | to_nice_json }}\n"}
+  loop_control:
+    label: "{{ item.file }}"
+
+- name: Render trusted uyeradio Compose manifests
+  ansible.builtin.template:
+    src: "compose/{{ item }}.j2"
+    dest: "/etc/uye-deploy/compose/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [uyeradio-server.yml, uyeradio-liquidsoap.yml]
+
+# Only the containers whose own manifest or secrets changed; the radio goes on during the others.
+- name: Recreate the deployed uyeradio containers when needed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: uyeradio
+    uye_deploy_recreate_service: "uyeradio-{{ item.service }}"
+    uye_deploy_recreate_manifest: "uyeradio-{{ item.service }}.yml"
+    uye_deploy_recreate_text: "{{ item.text }}"
+    uye_deploy_recreate_env_changed: >-
+      {{ item.service in uye_deploy_uyeradio_env_paths and
+         (uye_deploy_uyeradio_env_before.results | selectattr('item', 'equalto', uye_deploy_uyeradio_env_paths[item.service])
+          | map(attribute='stat.checksum', default='') | list)
+         != (uye_deploy_uyeradio_env_after.results | selectattr('item', 'equalto', uye_deploy_uyeradio_env_paths[item.service])
+             | map(attribute='stat.checksum', default='') | list) }}
+  loop:
+    - {service: icecast, text: "{{ lookup('ansible.builtin.file', 'compose/uyeradio-icecast.yml') }}"}
+    - {service: server, text: "{{ lookup('ansible.builtin.template', 'compose/uyeradio-server.yml.j2') }}"}
+    - {service: liquidsoap, text: "{{ lookup('ansible.builtin.template', 'compose/uyeradio-liquidsoap.yml.j2') }}"}
+    - {service: client, text: "{{ lookup('ansible.builtin.file', 'compose/uyeradio-client.yml') }}"}
+  loop_control:
+    label: "{{ item.service }}"

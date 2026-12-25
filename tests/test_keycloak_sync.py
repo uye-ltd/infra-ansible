@@ -126,7 +126,11 @@ class HookTest(unittest.TestCase):
     def test_the_optional_secret_of_uyepress_reaches_the_job_when_it_exists(self):
         self.hook()
         self.assertNotIn('UYEPRESS_CLIENT_SECRET', self.calls[-2][1]['env'])
-        for others in ({}, OPTIONAL):
+        self.assertNotIn('UYERADIO_CLIENT_SECRET', self.calls[-2][1]['env'])
+        self.write_env(UYERADIO_CLIENT_SECRET='8' * 64)
+        self.assertEqual(self.hook(), 'bootstrap applied\n')
+        self.assertEqual(self.calls[-2][1]['env']['UYERADIO_CLIENT_SECRET'], '8' * 64)
+        for others in ({}, OPTIONAL, {'UYERADIO_CLIENT_SECRET': '8' * 64}):
             with self.subTest(others):
                 self.write_env(**UYEPRESS, **others)
                 self.assertEqual(self.hook(), 'bootstrap applied\n')
@@ -349,13 +353,17 @@ class PlaybookTest(unittest.TestCase):
             'uye_deploy_secret_env_keys'].strip()[2:-2]
         env = jinja2.Environment()
         env.filters.update(bool=bool, ternary=lambda value, yes, no: yes if value else no)
-        for login, optional in ((False, ()), (True, module.OPTIONAL_SECRET_KEYS)):
-            with self.subTest(login=login):
-                seeded = env.compile_expression(expression)(uye_deploy_uyepress_keycloak_login=login)
-                self.assertEqual({'GRAFANA_CLIENT_SECRET', *seeded}, {*module.SECRET_KEYS, *optional})
-        remove = next(task for task in tasks if task['name'] == 'Remove the client secret of uyepress while its Keycloak login is off')
-        self.assertEqual((remove['when'], remove['ansible.builtin.lineinfile']['regexp'], remove['ansible.builtin.lineinfile']['state']),
-                         ('not uye_deploy_uyepress_keycloak_login | bool', '^UYEPRESS_CLIENT_SECRET=', 'absent'))
+        flags = {'UYEPRESS_CLIENT_SECRET': 'uye_deploy_uyepress_keycloak_login', 'UYERADIO_CLIENT_SECRET': 'uye_deploy_uyeradio_enabled',
+                 'UYECAST_CLIENT_SECRET': 'uye_deploy_uyecast_enabled'}
+        self.assertEqual(set(flags), set(module.OPTIONAL_SECRET_KEYS))
+        for wanted in ((), *((name,) for name in flags), tuple(flags)):
+            with self.subTest(wanted):
+                seeded = env.compile_expression(expression)(**{flag: name in wanted for name, flag in flags.items()})
+                self.assertEqual({'GRAFANA_CLIENT_SECRET', *seeded}, {*module.SECRET_KEYS, *wanted})
+        for name, flag in flags.items():
+            remove = [task for task in tasks if task.get('ansible.builtin.lineinfile', {}).get('state') == 'absent'
+                      and task['ansible.builtin.lineinfile']['regexp'] == f'^{name}=']
+            self.assertEqual([(task['when'], task['no_log']) for task in remove], [(f'not {flag} | bool', True)])
         gate = (ROOT / 'roles/uye_deploy/tasks/uye-gate.yml').read_text()
         for name in ('LEXIKON_CLIENT_SECRET', *module.OPTIONAL_SECRET_KEYS):
             self.assertIn(f'^{name}=([0-9a-f]{{64}})$', gate)

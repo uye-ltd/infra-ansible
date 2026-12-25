@@ -1,0 +1,109 @@
+---
+# Install or update the programme scheduler: networks, the server environment (roles/uye_deploy/tasks/
+# uyecast.yml), its client in Keycloak and its site in uye-gate, then the signed release. Requires the
+# uyecast Postgres tenant (postgres.yml) and the infra-rabbitmq and infra-keycloak releases with its user
+# and client. Safe to rerun. Order across the repositories: README, "uyecast and tg-alerter".
+- name: Install trusted uyecast release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_uyecast_enabled: true
+    uyecast_images: [server, client]
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without published images makes
+    # every executor cycle report an error.
+    - name: Look for the published signed images
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               "https://github.com/{{ uye_deploy_uyecast_github_repo }}/.github/workflows/deploy.yml@refs/heads/main",
+               "ghcr.io/uye-ltd/uyecast-{{ item }}:latest"]
+      environment:
+        HOME: /var/lib/uye-deploy
+      loop: "{{ uyecast_images }}"
+      register: uyecast_published
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed images
+      ansible.builtin.assert:
+        that: uyecast_published.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+        fail_msg: >-
+          ghcr.io/uye-ltd/uyecast-server and -client must be published by main of
+          {{ uye_deploy_uyecast_github_repo }}, signed and public. Push it, wait for CI and make both packages
+          public first.
+        success_msg: both images are published and signed
+
+    # The executor gives one pull 180 seconds.
+    - name: Pull the release in advance
+      ansible.builtin.command:
+        argv: [docker, pull, --quiet, "ghcr.io/uye-ltd/uyecast-{{ item }}:latest"]
+      loop: "{{ uyecast_images }}"
+      changed_when: false
+  roles:
+    - uye_deploy
+  tasks:
+    # A first --check does not write targets.json, so the executor does not know the group yet.
+    - name: Read the installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: uyecast_targets
+
+    # Creates the database and the roles before the server runs its migrations.
+    - name: Provision the uyecast Postgres tenant through the signed Postgres release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-postgres
+
+    # Creates the user and the queues before the server connects.
+    - name: Apply the signed RabbitMQ release with the user of the scheduler
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-rabbitmq
+
+    # The role has given the realm configuration the client secret; its hook switches the client on.
+    - name: Apply the realm configuration with the client of the scheduler
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-keycloak
+
+    - name: Apply the signed uyecast release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: uyecast
+      when: >-
+        not ansible_check_mode or
+        'uyecast' in (uyecast_targets.content | b64decode | from_json).groups | map(attribute='name')
+
+    # The container's health check does not cover the database. The answer also reports the catalogue and
+    # the broker, which do not fail it.
+    - name: Require the scheduler to reach its database
+      ansible.builtin.command:
+        argv: [docker, exec, uyecast-uyecast-server-1, python, -c,
+               "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8030/ready', timeout=5).read().decode())"]
+      register: uyecast_ready
+      until: uyecast_ready.rc == 0
+      retries: 10
+      delay: 3
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Report what the scheduler reaches
+      ansible.builtin.debug:
+        msg: "{{ uyecast_ready.stdout }}"
+      when: uyecast_ready is not skipped
+
+    # On the port that infra-edge uses.
+    - name: Require the web interface
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8018/healthz
+      when: not ansible_check_mode

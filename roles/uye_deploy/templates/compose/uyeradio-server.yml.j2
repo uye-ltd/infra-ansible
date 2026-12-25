@@ -1,0 +1,75 @@
+services:
+  uyeradio-server:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uyeradio docs/deployment.md. The image has the health check and applies
+    # migrations with the owner DSN. Built by tasks/uyeradio.yml.
+    env_file: /etc/uye-deploy/secrets/uyeradio.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 512m
+    pids_limit: 200
+    # Running requests get 20 s to finish.
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    expose: ["8020"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "8020"
+      uye.telemetry.job: uyeradio
+      # The channel list is read at the start: another checksum recreates the container.
+      uye.uyeradio.channels: "{{ uye_deploy_uyeradio_channels | hash('sha256') }}"
+    volumes:
+      - playlists:/playlists
+      - data:/data
+      # The channel list and the playlist rules. A directory, so a replaced file is visible.
+      - type: bind
+        source: {{ uye_deploy_uyeradio_config_dir }}
+        target: /etc/uyeradio
+        read_only: true
+        bind:
+          create_host_path: false
+{% for path in uye_deploy_uyeradio_music_paths %}
+      - type: bind
+        source: {{ path }}
+        target: /music/{{ path | basename }}
+        read_only: true
+        bind:
+          create_host_path: false
+{% endfor %}
+    networks: [radio, postgres, auth, gate, telemetry, rabbitmq]
+volumes:
+  playlists:
+    external: true
+    name: uyeradio_playlists
+  data:
+    external: true
+    name: uyeradio_data
+networks:
+  radio:
+    external: true
+    name: uyeradio-net
+  postgres:
+    external: true
+    name: postgres-net
+  # Keycloak's signing keys at http://keycloak:8080.
+  auth:
+    external: true
+    name: auth-net
+  # uye-gate calls http://uyeradio-server:8020.
+  gate:
+    external: true
+    name: gate-net
+  telemetry:
+    external: true
+    name: telemetry-net
+  # The exchange with uyecast, at rabbitmq:5672.
+  rabbitmq:
+    external: true
+    name: rabbitmq-net

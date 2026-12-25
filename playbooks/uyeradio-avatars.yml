@@ -1,0 +1,110 @@
+---
+# Import the avatar library of the radio into its data volume, once. The pictures are in no repository: give
+# their directory on the control machine. Run after uyeradio.yml. Safe to rerun: known numbers stay as they are.
+#
+#   ansible-playbook -i inventory/hosts.yml playbooks/uyeradio-avatars.yml -e uyeradio_avatars=/path/to/avatars
+- name: Import the avatar library of uyeradio
+  hosts: servers
+  become: true
+  tasks:
+    - name: Pack the numbered pictures
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      block:
+        - name: Create a local directory for the archive
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .uyeradio-avatars
+          register: uyeradio_avatars_local
+          changed_when: false
+
+        - name: Look for the pictures
+          ansible.builtin.find:
+            paths: "{{ uyeradio_avatars | mandatory }}"
+            patterns: '^[0-9]+\.(jpe?g|png)$'
+            use_regex: true
+          register: uyeradio_avatars_found
+
+        - name: Require pictures
+          ansible.builtin.assert:
+            that: uyeradio_avatars_found.matched > 0
+            fail_msg: "No <number>.jpg or .png in {{ uyeradio_avatars }}."
+            success_msg: "{{ uyeradio_avatars_found.matched }} pictures"
+
+        - name: List the pictures for the archive
+          ansible.builtin.copy:
+            content: "{{ uyeradio_avatars_found.files | map(attribute='path') | map('basename') | sort | join('\n') }}\n"
+            dest: "{{ uyeradio_avatars_local.path }}/list"
+            mode: "0600"
+          changed_when: false
+
+        - name: Write the archive
+          ansible.builtin.command:
+            argv: [tar, -cf, "{{ uyeradio_avatars_local.path }}/avatars.tar", -C, "{{ uyeradio_avatars }}",
+                   -T, "{{ uyeradio_avatars_local.path }}/list"]
+          environment:
+            COPYFILE_DISABLE: "1"
+          changed_when: false
+
+    - name: Import the pictures
+      when: not ansible_check_mode
+      block:
+        - name: Create a directory for the pictures on the server
+          ansible.builtin.tempfile:
+            state: directory
+            path: /var/tmp
+            suffix: .uyeradio-avatars
+          register: uyeradio_avatars_remote
+
+        - name: Let the user of the image read it
+          ansible.builtin.file:
+            path: "{{ uyeradio_avatars_remote.path }}"
+            state: directory
+            owner: "10001"
+            mode: "0700"
+
+        - name: Unpack the pictures
+          ansible.builtin.unarchive:
+            src: "{{ uyeradio_avatars_local.path }}/avatars.tar"
+            dest: "{{ uyeradio_avatars_remote.path }}"
+            owner: "10001"
+            mode: u=rwX,go=
+
+        - name: Read the running image of the server
+          ansible.builtin.command:
+            argv: [docker, inspect, -f, "{{ '{{.Config.Image}}' }}", uyeradio-uyeradio-server-1]
+          register: uyeradio_avatars_image
+          changed_when: false
+
+        # The importer needs no database, but the settings of the server require its address.
+        - name: Add the pictures to the library
+          ansible.builtin.command:
+            argv: [docker, run, --rm, --network, none, --read-only, --tmpfs, /tmp, --cap-drop, ALL,
+                   --user, "10001", -v, "uyeradio_data:/data",
+                   -v, "{{ uyeradio_avatars_remote.path }}:/import:ro",
+                   -e, "UYERADIO_DATABASE__URL=postgresql+asyncpg://unused@localhost/unused",
+                   "{{ uyeradio_avatars_image.stdout }}", python, -m, app.tools.import_avatars, /import]
+          register: uyeradio_avatars_import
+          changed_when: >-
+            (uyeradio_avatars_import.stdout ~ uyeradio_avatars_import.stderr) is not search('"imported": 0\b')
+
+        - name: Report the result
+          ansible.builtin.debug:
+            msg: "{{ (uyeradio_avatars_import.stdout_lines + uyeradio_avatars_import.stderr_lines) | last }}"
+      always:
+        - name: Remove the pictures from the server
+          ansible.builtin.file:
+            path: "{{ uyeradio_avatars_remote.path }}"
+            state: absent
+          when: uyeradio_avatars_remote.path is defined
+
+  post_tasks:
+    - name: Remove the local archive
+      ansible.builtin.file:
+        path: "{{ uyeradio_avatars_local.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false

@@ -1,0 +1,48 @@
+services:
+  uyecast-server:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uyecast docs/deployment.md. The image has the health check and applies
+    # migrations with the owner DSN. Built by tasks/uyecast.yml.
+    env_file: /etc/uye-deploy/secrets/uyecast.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 512m
+    pids_limit: 200
+    # Running requests get 20 s to finish.
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    expose: ["8030"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "8030"
+      uye.telemetry.job: uyecast
+    networks: [cast, postgres, auth, gate, telemetry, rabbitmq]
+networks:
+  cast:
+    external: true
+    name: uyecast-net
+  postgres:
+    external: true
+    name: postgres-net
+  # Keycloak's signing keys at http://keycloak:8080.
+  auth:
+    external: true
+    name: auth-net
+  # uye-gate calls http://uyecast-server:8030.
+  gate:
+    external: true
+    name: gate-net
+  telemetry:
+    external: true
+    name: telemetry-net
+  # The exchange with uyeradio, at rabbitmq:5672.
+  rabbitmq:
+    external: true
+    name: rabbitmq-net

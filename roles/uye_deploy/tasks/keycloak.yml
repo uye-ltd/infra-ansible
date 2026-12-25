@@ -4,8 +4,9 @@
 #                                mapping and for the realm configuration
 #   keycloak-config.env          input of uye-keycloak-sync: the two service account secrets are
 #                                generated once and so are the client secrets of Lexikon and, with
-#                                uye_deploy_uyepress_keycloak_login, of uyepress, which
-#                                tasks/uye-gate.yml copies; Grafana's comes from the file above.
+#                                uye_deploy_uyepress_keycloak_login, of uyepress and, with
+#                                uye_deploy_uyeradio_enabled or uye_deploy_uyecast_enabled, of uyeradio
+#                                and uyecast, which tasks/uye-gate.yml copies; Grafana's comes from the file above.
 #                                The keys of Cloudflare and Google are optional
 #   keycloak.env                 the server's two secrets: the tenant owner password and the
 #                                temporary account's secret
@@ -56,10 +57,12 @@
   vars:
     uye_deploy_secret_env_path: "{{ uye_deploy_keycloak_config_env_path }}"
     uye_deploy_secret_env_fixed: {KC_BOOTSTRAP_ADMIN_CLIENT_ID: uye-bootstrap}
-    # The hook that is installed with this run knows every key; an older one refuses the last.
+    # The hook that is installed with this run knows every key; an older one refuses the optional ones.
     uye_deploy_secret_env_keys: >-
       {{ ['KC_BOOTSTRAP_ADMIN_CLIENT_SECRET', 'UYE_CONFIG_CLIENT_SECRET', 'LEXIKON_CLIENT_SECRET']
-         + ((uye_deploy_uyepress_keycloak_login | bool) | ternary(['UYEPRESS_CLIENT_SECRET'], [])) }}
+         + ((uye_deploy_uyepress_keycloak_login | bool) | ternary(['UYEPRESS_CLIENT_SECRET'], []))
+         + ((uye_deploy_uyeradio_enabled | bool) | ternary(['UYERADIO_CLIENT_SECRET'], []))
+         + ((uye_deploy_uyecast_enabled | bool) | ternary(['UYECAST_CLIENT_SECRET'], [])) }}
 
 # Then the job disables the client again, and an older hook accepts the file.
 - name: Remove the client secret of uyepress while its Keycloak login is off
@@ -68,6 +71,24 @@
     regexp: '^UYEPRESS_CLIENT_SECRET='
     state: absent
   when: not uye_deploy_uyepress_keycloak_login | bool
+  diff: false
+  no_log: true
+
+- name: Remove the client secret of uyeradio while the radio is off
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_keycloak_config_env_path }}"
+    regexp: '^UYERADIO_CLIENT_SECRET='
+    state: absent
+  when: not uye_deploy_uyeradio_enabled | bool
+  diff: false
+  no_log: true
+
+- name: Remove the client secret of uyecast while the scheduler is off
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_keycloak_config_env_path }}"
+    regexp: '^UYECAST_CLIENT_SECRET='
+    state: absent
+  when: not uye_deploy_uyecast_enabled | bool
   diff: false
   no_log: true
 
