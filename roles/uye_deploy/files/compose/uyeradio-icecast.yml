@@ -1,0 +1,25 @@
+services:
+  uyeradio-icecast:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uyeradio docs/deployment.md. The image has the health check. The file has the
+    # source and the admin password, built by tasks/uyeradio.yml.
+    env_file: /etc/uye-deploy/secrets/uyeradio-icecast.env
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 256m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # Listeners come through the client; nothing is published.
+    expose: ["8000"]
+    networks: [radio]
+networks:
+  radio:
+    external: true
+    name: uyeradio-net

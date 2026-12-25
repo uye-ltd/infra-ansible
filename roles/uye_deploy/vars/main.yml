@@ -148,6 +148,22 @@ uye_deploy_group_uyepress:
     - {key: client, repo: ghcr.io/uye-ltd/uyepress-client, project: uyepress, service: uyepress-client,
        manifest: uyepress-client.yml, health: healthy}
 
+# Internet radio. The server deploys before liquidsoap: the empty volumes get their owner from its image.
+# The client comes last, when its two upstreams exist.
+uye_deploy_group_uyeradio:
+  name: uyeradio
+  github_repo: uye-ltd/uyeradio
+  workflow: deploy.yml
+  images:
+    - {key: icecast, repo: ghcr.io/uye-ltd/uyeradio-icecast, project: uyeradio, service: uyeradio-icecast,
+       manifest: uyeradio-icecast.yml, health: healthy}
+    - {key: server, repo: ghcr.io/uye-ltd/uyeradio-server, project: uyeradio, service: uyeradio-server,
+       manifest: uyeradio-server.yml, template: true, health: healthy}
+    - {key: liquidsoap, repo: ghcr.io/uye-ltd/uyeradio-liquidsoap, project: uyeradio, service: uyeradio-liquidsoap,
+       manifest: uyeradio-liquidsoap.yml, template: true, health: healthy}
+    - {key: client, repo: ghcr.io/uye-ltd/uyeradio-client, project: uyeradio, service: uyeradio-client,
+       manifest: uyeradio-client.yml, health: healthy}
+
 # Proxy registry for other services. It needs its Postgres tenant, so it follows infra-postgres.
 uye_deploy_group_proxy_service:
   name: proxy-service
@@ -209,6 +225,8 @@ uye_deploy_volumes:
   - {name: infra-edge_certbot_certs, owner: infra-edge, create: false}
   - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
   - {name: uyepress_data, owner: uyepress}
+  - {name: uyeradio_playlists, owner: uyeradio}
+  - {name: uyeradio_data, owner: uyeradio}
   - {name: uye-mail_spool, owner: uye-mail}
   - {name: uye-mail-server_mail, owner: uye-mail-server}
   - {name: uye-mail-server_state, owner: uye-mail-server}
@@ -240,6 +258,10 @@ uye_deploy_networks:
   - {name: uyepress-net, owner: uyepress, internal: true}
   - {name: uyepress-public, owner: uyepress, internal: false}
   - {name: uyepress-egress, owner: uyepress, internal: false}
+  # uyeradio: the four containers talk on uyeradio-net (no egress); the client's published port needs
+  # the other one.
+  - {name: uyeradio-net, owner: uyeradio, internal: true}
+  - {name: uyeradio-public, owner: uyeradio, internal: false}
   # proxy-service: consumers join proxy-net (no egress) and call http://proxy-service:8000;
   # proxy-egress carries its proxy checks and the published loopback port.
   - {name: proxy-net, owner: proxy-service, internal: true}
@@ -278,6 +300,7 @@ uye_deploy_resource_owner_enabled:
   infra-edge: true
   infra-portainer: true
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
+  uyeradio: "{{ uye_deploy_uyeradio_enabled | bool }}"
   proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
   infra-trawl: "{{ uye_deploy_trawl_enabled | bool }}"
   uye-gate: "{{ uye_deploy_uye_gate_enabled | bool }}"
@@ -318,6 +341,29 @@ uye_deploy_uyepress_reserved_keys:
   # Set in the manifest while TRAWL is on.
   - UYEPRESS_UYEDIG__TRAWL_URL
   - UYEPRESS_UYEDIG__ADAPTER_TIMEOUT
+
+# uyeradio (tasks/uyeradio.yml). Managed values of the server are rewritten every run; the stream secret
+# is seeded once beside them. One file for each container that needs a secret.
+uye_deploy_uyeradio_env_paths:
+  server: /etc/uye-deploy/secrets/uyeradio.env
+  icecast: /etc/uye-deploy/secrets/uyeradio-icecast.env
+  liquidsoap: /etc/uye-deploy/secrets/uyeradio-liquidsoap.env
+uye_deploy_uyeradio_managed_env:
+  UYERADIO_ENVIRONMENT: production
+  UYERADIO_DATABASE__URL: "postgresql+asyncpg://uyeradio_app:{{ uye_deploy_uyeradio_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/uyeradio"
+  UYERADIO_DATABASE__MIGRATION_URL: "postgresql+psycopg://uyeradio_owner:{{ uye_deploy_uyeradio_owner_password }}@postgres:5432/uyeradio"
+  # uye-gate sends the public name, liquidsoap the service name.
+  UYERADIO_ALLOWED_HOSTS: '["radio.uye.rocks","uyeradio-server"]'
+  UYERADIO_KEYCLOAK__ISSUER: https://auth.uye.rocks/realms/uye
+  UYERADIO_KEYCLOAK__INTERNAL_URL: http://keycloak:8080/realms/uye
+  UYERADIO_ICECAST_STATUS_URL: http://uyeradio-icecast:8000/status-json.xsl
+  UYERADIO_PLAYLIST_RULES_FILE: /etc/uyeradio/rules/playlist-rules.json
+  # The exporter uses the URL as it is, so it needs the path.
+  UYERADIO_OTLP_ENDPOINT: http://alloy-gateway:4318/v1/traces
+# Mounted as /etc/uyeradio.
+uye_deploy_uyeradio_config_dir: /etc/uye-deploy/uyeradio
+# On the control machine, next to infra-ansible. Source of the channel list.
+uye_deploy_uyeradio_checkout: "{{ playbook_dir }}/../../uyeradio"
 
 # Keycloak secret files (tasks/keycloak.yml). files/uye-keycloak-sync reads keycloak-config.env.
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env
@@ -374,6 +420,13 @@ uye_deploy_uye_gate_uyepress_env:
   APP_SITES__UYEPRESS__CLIENT_SECRET: "{{ uye_deploy_uye_gate_uyepress_secret }}"
   APP_SITES__UYEPRESS__ACR_VALUES: "2"
   APP_SITES__UYEPRESS__MAX_BODY_BYTES: "31457280"
+# The site of the radio, only with uye_deploy_uyeradio_enabled. The largest upload is a profile picture.
+uye_deploy_uye_gate_uyeradio_env:
+  APP_SITES__UYERADIO__HOST: radio.uye.rocks
+  APP_SITES__UYERADIO__UPSTREAM: http://uyeradio-server:8020
+  APP_SITES__UYERADIO__CLIENT_ID: uyeradio
+  APP_SITES__UYERADIO__CLIENT_SECRET: "{{ uye_deploy_uye_gate_uyeradio_secret }}"
+  APP_SITES__UYERADIO__MAX_BODY_BYTES: "8388608"
 
 # filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml.
 uye_deploy_filebrowser_database_dir: /var/lib/filebrowser/database

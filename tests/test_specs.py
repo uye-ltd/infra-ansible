@@ -47,6 +47,10 @@ EXPECTED = {
     'rabbitmq.yml': ('rabbitmq', 'infra-rabbitmq'),
     'uyepress-server.yml': ('uyepress-server', 'uyepress'),
     'uyepress-client.yml': ('uyepress-client', 'uyepress'),
+    'uyeradio-icecast.yml': ('uyeradio-icecast', 'uyeradio'),
+    'uyeradio-server.yml': ('uyeradio-server', 'uyeradio'),
+    'uyeradio-liquidsoap.yml': ('uyeradio-liquidsoap', 'uyeradio'),
+    'uyeradio-client.yml': ('uyeradio-client', 'uyeradio'),
     'proxy-service.yml': ('proxy-service', 'proxy-service'),
     'trawl.yml': ('trawl', 'infra-trawl'),
     'uye-gate.yml': ('uye-gate', 'uye-gate'),
@@ -74,6 +78,8 @@ ALLOWED_BINDS = {
                       '/data/.navidrome-backups'},
     'plex.yml': {'/data/russian_ark', '/data/terra_incognita'},
     'plex-exporter.yml': {'/etc/uye-deploy/secrets/plex'},
+    'uyeradio-server.yml': {'/etc/uye-deploy/uyeradio'},
+    'uyeradio-liquidsoap.yml': {'/etc/uye-deploy/uyeradio'},
 }
 WRITABLE_BINDS = {
     'filebrowser.yml': {'/srv', '/database'},
@@ -85,7 +91,8 @@ CAP_ADD = {'edge.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
            'uye-mail.yml': {'DAC_OVERRIDE', 'SETUID', 'SETGID'},
            'uye-mail-server.yml': {'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'KILL', 'SETGID', 'SETUID'},
            'plex.yml': {'CHOWN', 'DAC_OVERRIDE', 'KILL', 'SETGID', 'SETUID'},
-           'uyepress-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
+           'uyepress-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'},
+           'uyeradio-client.yml': {'NET_BIND_SERVICE', 'CHOWN', 'SETUID', 'SETGID'}}
 PID_HOST = {'alloy-node.yml'}
 # What tasks/postgres-offsite-check.yml accepts.
 OFFSITE = {
@@ -123,6 +130,16 @@ def render_uyepress(login, trawl=False):
         uye_deploy_uyepress_keycloak_login=login, uye_deploy_trawl_enabled=trawl)
 
 
+def render_uyeradio(service, music=(), channels='{}\n'):
+    """uyeradio-server.yml or -liquidsoap.yml as Ansible renders them: with trim_blocks."""
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True)
+    env.filters['basename'] = os.path.basename
+    env.filters['hash'] = lambda value, kind: hashlib.new(kind, value.encode()).hexdigest()
+    return env.from_string((TEMPLATES / f'uyeradio-{service}.yml.j2').read_text()).render(
+        uye_deploy_uyeradio_config_dir=VARS['uye_deploy_uyeradio_config_dir'],
+        uye_deploy_uyeradio_music_paths=music, uye_deploy_uyeradio_channels=channels)
+
+
 def task_named(path, name):
     return next(task for task in yaml.safe_load((ROLE / path).read_text()) if task['name'] == name)
 
@@ -158,6 +175,10 @@ class TrustedSpecsTest(unittest.TestCase):
         if filename == 'uyepress-server.yml':
             path = self.rendered / filename
             path.write_text(render_uyepress(login=False))
+            return path
+        if filename in ('uyeradio-server.yml', 'uyeradio-liquidsoap.yml'):
+            path = self.rendered / filename
+            path.write_text(render_uyeradio(filename[len('uyeradio-'):-len('.yml')]))
             return path
         if filename == 'pgbouncer.yml':
             path = self.rendered / filename
@@ -485,22 +506,134 @@ networks:
         env.filters['bool'] = bool
         complete = env.compile_expression(facts['uye_deploy_uye_gate_complete'].strip()[2:-2])
         base = {f'uye_deploy_uye_gate_{name}': 'a' * 64 for name in ('owner_password', 'app_password', 'lexikon_secret')}
-        for login, secret, expected in ((False, '', True), (True, '', False), (True, 'b' * 64, True)):
-            with self.subTest((login, secret)):
-                self.assertIs(complete(**base, uye_deploy_uyepress_keycloak_login=login, uye_deploy_uye_gate_uyepress_secret=secret), expected)
+        off = {'uye_deploy_uyepress_keycloak_login': False, 'uye_deploy_uye_gate_uyepress_secret': '',
+               'uye_deploy_uyeradio_enabled': False, 'uye_deploy_uye_gate_uyeradio_secret': ''}
+        for flag, name in (('uyepress_keycloak_login', 'uyepress'), ('uyeradio_enabled', 'uyeradio')):
+            for enabled, secret, expected in ((False, '', True), (True, '', False), (True, 'b' * 64, True)):
+                with self.subTest((name, enabled, secret)):
+                    self.assertIs(complete(**{**base, **off, f'uye_deploy_{flag}': enabled,
+                                              f'uye_deploy_uye_gate_{name}_secret': secret}), expected)
         names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/uye-gate.yml').read_text())]
         self.assertLess(names.index('Require the uye-gate Postgres tenant and the client secrets'), names.index('Set or remove the site uyepress'))
+        self.assertLess(names.index('Set or remove the site uyepress'), names.index('Set or remove the site uyeradio'))
 
     def test_one_run_installs_the_hook_then_the_secret_then_the_server_then_the_gate(self):
         """An older hook refuses the new secret, and the gate needs the secret and should find its backend."""
         names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]
         steps = ['Install executor code and root-owned helpers', 'Create or verify declared Docker volumes and networks',
                  'Install Keycloak secrets when enabled', 'Install uyepress server environment when enabled',
+                 'Install uyeradio inputs when enabled',
                  'Install uye-gate environment when enabled', 'Validate installed Compose manifests']
         self.assertEqual(sorted(steps, key=names.index), steps)
         recreated = [task for task in yaml.safe_load((ROLE / 'tasks/uyepress.yml').read_text())
                      if task.get('ansible.builtin.include_tasks') == 'recreate.yml']
         self.assertEqual(len(recreated), 1)
+
+    def test_uyeradio_containers_are_confined(self):
+        limits = {'icecast': 256, 'server': 512, 'liquidsoap': 1024, 'client': 128}
+        declared = {r['name']: r for r in VARS['uye_deploy_networks']}
+        networks = {}
+        for name, limit in limits.items():
+            with self.subTest(name):
+                config = compose_config('uyeradio', self.manifest(f'uyeradio-{name}.yml'))
+                service = config['services'][f'uyeradio-{name}']
+                self.assertTrue(service['read_only'])
+                self.assertEqual(service['cap_drop'], ['ALL'])
+                self.assertEqual(service['security_opt'], ['no-new-privileges:true'])
+                self.assertEqual((int(service['mem_limit']), service['pids_limit']), (limit * 1024 ** 2, 200))
+                self.assertNotIn('healthcheck', service)  # the images have it
+                self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service.get('ports', [])],
+                                 [('127.0.0.1', '8022', 80)] if name == 'client' else [])
+                networks[name] = {config['networks'][n]['name'] for n in service['networks']}
+        self.assertEqual(networks, {
+            'icecast': {'uyeradio-net'}, 'liquidsoap': {'uyeradio-net'},
+            'client': {'uyeradio-net', 'uyeradio-public'},
+            'server': {'uyeradio-net', 'postgres-net', 'auth-net', 'gate-net', 'telemetry-net'}})
+        self.assertTrue(declared['uyeradio-net']['internal'])
+        self.assertFalse(declared['uyeradio-public']['internal'])
+        # The owners of the networks that uyeradio does not create.
+        required = task_named('tasks/uyeradio.yml', 'Require uyeradio dependencies')['ansible.builtin.assert']['that']
+        for group in ('postgres', 'keycloak', 'telemetry', 'lexikon', 'uye_gate'):
+            self.assertIn(f'uye_deploy_{group}_enabled | bool', required)
+
+    def test_uyeradio_containers_get_only_their_own_secrets(self):
+        files = {name: compose_config('uyeradio', self.manifest(f'uyeradio-{name}.yml'))['services'][f'uyeradio-{name}']
+                 .get('env_file', []) for name in ('icecast', 'server', 'liquidsoap', 'client')}
+        self.assertEqual({name: [f['path'] for f in value] for name, value in files.items()},
+                         {**{name: [path] for name, path in VARS['uye_deploy_uyeradio_env_paths'].items()}, 'client': []})
+        seeded = task_named('tasks/uyeradio.yml', 'Seed the uyeradio secrets once')['loop']
+        self.assertEqual([item['names'] for item in seeded], [
+            ['UYERADIO_STREAM_SECRET'], ['UYERADIO_ICECAST_SOURCE_PASSWORD', 'UYERADIO_ICECAST_ADMIN_PASSWORD']])
+        copied = task_named('tasks/uyeradio.yml', 'Write the secrets of liquidsoap')['ansible.builtin.copy']['content']
+        self.assertEqual(re.findall(r'(?m)^(\w+)=', copied), ['UYERADIO_ICECAST_SOURCE_PASSWORD', 'UYERADIO_STREAM_SECRET'])
+        # A managed value would replace the seeded one.
+        self.assertNotIn('UYERADIO_STREAM_SECRET', VARS['uye_deploy_uyeradio_managed_env'])
+        for task in yaml.safe_load((ROLE / 'tasks/uyeradio.yml').read_text()):
+            if re.search(r'_password\b|_secret\b|slurp|managed_env', json.dumps(task)):
+                self.assertIs(task.get('no_log'), True, task['name'])
+
+    def test_uyeradio_addresses_agree(self):
+        def service(name):
+            return compose_config('uyeradio', self.manifest(f'uyeradio-{name}.yml'))['services'][f'uyeradio-{name}']
+
+        api, icecast = 'http://uyeradio-server:8020', 'http://uyeradio-icecast:8000'
+        self.assertEqual(service('client')['environment'], {'API_UPSTREAM': api, 'ICECAST_UPSTREAM': icecast})
+        self.assertEqual(service('liquidsoap')['environment'], {
+            'UYERADIO_ICECAST_HOST': 'uyeradio-icecast', 'UYERADIO_TRACK_WEBHOOK_URL': f'{api}/internal/tracks'})
+        server, env = service('server'), VARS['uye_deploy_uyeradio_managed_env']
+        self.assertEqual(server['expose'], ['8020'])
+        self.assertEqual({k: v for k, v in server['labels'].items() if k.startswith('uye.telemetry.')}, {
+            'uye.telemetry.scrape': 'true', 'uye.telemetry.port': '8020', 'uye.telemetry.job': 'uyeradio'})
+        self.assertEqual(env['UYERADIO_ICECAST_STATUS_URL'], f'{icecast}/status-json.xsl')
+        self.assertEqual(json.loads(env['UYERADIO_ALLOWED_HOSTS']), ['radio.uye.rocks', 'uyeradio-server'])
+        gate, site = VARS['uye_deploy_uye_gate_managed_env'], VARS['uye_deploy_uye_gate_uyeradio_env']
+        for name in ('ISSUER', 'INTERNAL_URL'):
+            self.assertEqual(env[f'UYERADIO_KEYCLOAK__{name}'], gate[f'APP_KEYCLOAK__{name}'])
+        # An incomplete site stops the gate for every site.
+        self.assertEqual({name.removeprefix('APP_SITES__UYERADIO__'): value for name, value in site.items()}, {
+            'HOST': 'radio.uye.rocks', 'UPSTREAM': api, 'CLIENT_ID': 'uyeradio',
+            'CLIENT_SECRET': '{{ uye_deploy_uye_gate_uyeradio_secret }}', 'MAX_BODY_BYTES': str(8 * 1024 ** 2)})
+        task = task_named('tasks/uye-gate.yml', 'Set or remove the site uyeradio')
+        block = task['ansible.builtin.blockinfile']
+        rendered = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True).from_string(
+            block['block']).render(uye_deploy_uye_gate_uyeradio_env={'A': '1', 'B': 'x y'})
+        self.assertEqual((rendered, task['no_log'], block['mode']), ("A='1'\nB='x y'\n", True, '0600'))
+        self.assertEqual(block['state'], "{{ (uye_deploy_uyeradio_enabled | bool) | ternary('present', 'absent') }}")
+
+    def test_uyeradio_works_without_music_and_mounts_it_read_only_and_alike(self):
+        self.assertEqual((DEFAULTS['uye_deploy_uyeradio_music_paths'], DEFAULTS['uye_deploy_uyeradio_playlist_rules']), ([], {}))
+        config_dir = VARS['uye_deploy_uyeradio_config_dir']
+        self.assertIn(f'{config_dir}/rules/'.replace(config_dir, '/etc/uyeradio'),
+                      VARS['uye_deploy_uyeradio_managed_env']['UYERADIO_PLAYLIST_RULES_FILE'])
+        for music in ([], ['/srv/one', '/srv/deep/two']):
+            seen = []
+            for name, playlists_read_only in (('server', False), ('liquidsoap', True)):
+                with self.subTest((name, music)):
+                    path = self.rendered / f'{name}.yml'
+                    path.write_text(render_uyeradio(name, music))
+                    mounts = {m['target']: m for m in compose_config('uyeradio', path)['services'][f'uyeradio-{name}']['volumes']}
+                    self.assertEqual(mounts['/playlists'].get('read_only', False), playlists_read_only)
+                    self.assertEqual(mounts['/etc/uyeradio']['source'], config_dir)
+                    self.assertTrue(all(m['read_only'] and not m['bind']['create_host_path']
+                                        for m in mounts.values() if m['type'] == 'bind'))
+                    seen.append({t: m['source'] for t, m in mounts.items() if t.startswith('/music')})
+            self.assertEqual(seen, [{f'/music/{os.path.basename(p)}': p for p in music}] * 2)
+
+    def test_a_changed_channel_list_recreates_its_readers(self):
+        for name in ('server', 'liquidsoap'):
+            self.assertEqual(render_uyeradio(name), render_uyeradio(name))
+            self.assertNotEqual(render_uyeradio(name), render_uyeradio(name, channels='{"channels": []}\n'))
+
+    def test_the_channel_list_has_no_copy_here(self):
+        tasks = yaml.safe_load((ROLE / 'tasks/uyeradio.yml').read_text())
+        git = [t for t in tasks if t.get('ansible.builtin.command', {}).get('argv', [''])[0] == 'git']
+        self.assertEqual(git[1]['ansible.builtin.command']['argv'][-1], 'origin/main:channels/channels.json')
+        for task in git:
+            self.assertEqual((task['delegate_to'], task['become'], task['check_mode']), ('localhost', False, False))
+        self.assertEqual([p for p in ROLE.rglob('channels*.json')], [])
+
+    def test_uyeradio_has_a_certificate(self):
+        self.assertIn('radio.uye.rocks', yaml.safe_load((ROOT / 'roles/edge/defaults/main.yml').read_text())['edge_cert_domains'])
 
     def test_proxy_service_is_loopback_only_and_consumers_have_no_egress(self):
         catalog = yaml.safe_load((ROLE / 'vars/main.yml').read_text())
@@ -990,20 +1123,20 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        for name in ('proxy_service', 'trawl', 'uye_gate', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
+        for name in ('uyeradio', 'proxy_service', 'trawl', 'uye_gate', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
             if flags.get(name):
                 active.append(catalog[f'uye_deploy_group_{name}'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, uye_mail=True, uye_mail_server=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              uyepress=True, proxy_service=True, trawl=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
+                              uyepress=True, uyeradio=True, proxy_service=True, trawl=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'uye-mail', 'uye-mail-server', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
-                          'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'proxy-service',
+                          'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'uyepress', 'uyeradio', 'proxy-service',
                           'infra-trawl', 'uye-gate', 'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 19)
+            self.assertEqual(len(executor.allowlist()), 20)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':
@@ -1044,6 +1177,12 @@ class TargetsTemplateTest(unittest.TestCase):
                          ('uyepress', 'uye-ltd/uyepress', 'deploy.yml'))
         self.assertEqual([(i['key'], i['service'], i['project']) for i in group['images']],
                          [('server', 'uyepress-server', 'uyepress'), ('client', 'uyepress-client', 'uyepress')])
+
+    def test_uyeradio_group_starts_the_server_before_its_readers(self):
+        group = self.groups(uyeradio=True)['groups'][-1]
+        self.assertEqual((group['name'], group['github_repo'], group['workflow']), ('uyeradio', 'uye-ltd/uyeradio', 'deploy.yml'))
+        self.assertEqual([(i['key'], i['repo'], i['service']) for i in group['images']],
+                         [(k, f'ghcr.io/uye-ltd/uyeradio-{k}', f'uyeradio-{k}') for k in ('icecast', 'server', 'liquidsoap', 'client')])
 
     def test_a_run_cannot_silently_drop_an_installed_group(self):
         names = [task['name'] for task in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]

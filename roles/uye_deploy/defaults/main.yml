@@ -25,6 +25,14 @@ uye_deploy_uyepress_enabled: false
 # true adds the login of the uyepress admin area through Keycloak and uye-gate: the client secret, the
 # site of the gate, two networks and the settings of the server. The old password goes on working.
 uye_deploy_uyepress_keycloak_login: false
+# Also adds the login of the radio: the client secret in Keycloak and the site of uye-gate.
+uye_deploy_uyeradio_enabled: false
+# Music directories on the server, mounted read-only as /music/<last part of the path> into the server and
+# liquidsoap. Without any, the radio plays its fallback sound.
+uye_deploy_uyeradio_music_paths: []
+# Playlist rules by channel slug, for example {<slug>: {include: [<path under /music>]}}. A channel
+# without a rule gets no generated playlist. Keys: uyeradio, server/docs/radio.md.
+uye_deploy_uyeradio_playlist_rules: {}
 uye_deploy_proxy_service_enabled: false
 # true also connects the uyepress server to TRAWL.
 uye_deploy_trawl_enabled: false
