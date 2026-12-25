@@ -318,6 +318,8 @@ uye_deploy_uyepress_reserved_keys:
   # Set in the manifest while TRAWL is on.
   - UYEPRESS_UYEDIG__TRAWL_URL
   - UYEPRESS_UYEDIG__ADAPTER_TIMEOUT
+  - UYEPRESS_UYEDIG__PROXY_URL
+  - UYEPRESS_UYEDIG__PROXY_SOURCES
 
 # Keycloak secret files (tasks/keycloak.yml). files/uye-keycloak-sync reads keycloak-config.env.
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env

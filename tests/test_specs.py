@@ -417,13 +417,17 @@ networks:
                     configs.append(compose_config('uyepress', path))
                 plain, config = configs
                 added = {config['networks'][n]['name'] for n in set(config['networks']) - set(plain['networks'])}
-                self.assertEqual(added, {'trawl-net'})
+                self.assertEqual(added, {'trawl-net', 'proxy-net'})
                 service, before = config['services']['uyepress-server'], plain['services']['uyepress-server']
-                self.assertEqual(set(service.pop('networks')) - set(before.pop('networks')), {'trawl'})
+                self.assertEqual(set(service.pop('networks')) - set(before.pop('networks')), {'trawl', 'proxy'})
                 settings = service.pop('environment')
-                self.assertEqual(settings, {'UYEPRESS_UYEDIG__TRAWL_URL': 'http://trawl:8191/scrape',
-                                            'UYEPRESS_UYEDIG__ADAPTER_TIMEOUT': '120'})
+                self.assertEqual(json.loads(settings['UYEPRESS_UYEDIG__PROXY_SOURCES']),
+                                 ['allmusic', 'albumoftheyear', 'kexp', 'norman', 'soundohm'])
                 self.assertLessEqual(set(settings), set(VARS['uye_deploy_uyepress_reserved_keys']))
+                del settings['UYEPRESS_UYEDIG__PROXY_SOURCES']
+                self.assertEqual(settings, {'UYEPRESS_UYEDIG__TRAWL_URL': 'http://trawl:8191/scrape',
+                                            'UYEPRESS_UYEDIG__PROXY_URL': 'http://proxy-service:3128',
+                                            'UYEPRESS_UYEDIG__ADAPTER_TIMEOUT': '120'})
                 before.pop('environment', None)
                 self.assertEqual(service, before)
 
