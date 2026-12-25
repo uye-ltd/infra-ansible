@@ -134,9 +134,8 @@ uye_deploy_uyeradio_playlist_rules: {}
 uye_deploy_uyecast_enabled: true
 # The track catalogue of uyecat (playbooks/uyecat-schema.yml). It is empty until uyecat has data in production.
 uye_deploy_uyecast_catalog_enabled: true
-# Not installed yet: turn on with the first run of playbooks/tg-alerter.yml (needs the published image, the
-# bot token and the chat id).
-uye_deploy_tg_alerter_enabled: false
+# Installed with playbooks/tg-alerter.yml. The bot token and the chat id are only on the server.
+uye_deploy_tg_alerter_enabled: true
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
 uye_deploy_proxy_service_enabled: true
 # Install with playbooks/trawl.yml (needs the published image). It also connects uyepress to TRAWL.
