@@ -11,6 +11,10 @@ services:
       # Seconds per source of a background lookup; also the deadline TRAWL gets. A challenge followed
       # by the fallback to a proxy does not fit into the default of 30.
       UYEPRESS_UYEDIG__ADAPTER_TIMEOUT: "120"
+      # These sites stop answering the server's own address in the middle of a page. TRAWL gets the
+      # same proxy with each of their pages; the gateway tells the two callers apart.
+      UYEPRESS_UYEDIG__PROXY_URL: http://proxy-service:3128
+      UYEPRESS_UYEDIG__PROXY_SOURCES: '["allmusic", "albumoftheyear", "kexp", "norman", "soundohm"]'
 {% endif %}
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -33,9 +37,9 @@ services:
 {% if uye_deploy_uyepress_keycloak_login | bool %}
     # auth-net has Keycloak's signing keys at http://keycloak:8080. On gate-net uye-gate calls
     # http://uyepress-server:8010; Compose gives the service name as alias on every network.
-    networks: [uyepress, postgres, egress, auth, gate{{ ', trawl' if uye_deploy_trawl_enabled | bool else '' }}]
+    networks: [uyepress, postgres, egress, auth, gate{{ ', trawl, proxy' if uye_deploy_trawl_enabled | bool else '' }}]
 {% else %}
-    networks: [uyepress, postgres, egress{{ ', trawl' if uye_deploy_trawl_enabled | bool else '' }}]
+    networks: [uyepress, postgres, egress{{ ', trawl, proxy' if uye_deploy_trawl_enabled | bool else '' }}]
 {% endif %}
 volumes:
   uyepress-data:
@@ -63,4 +67,7 @@ networks:
   trawl:
     external: true
     name: trawl-net
+  proxy:
+    external: true
+    name: proxy-net
 {% endif %}

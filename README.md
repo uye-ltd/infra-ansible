@@ -718,8 +718,11 @@ TRAWL opens a page from the server's own address first and through proxy-service
 `https://proxy.uye.rocks`, with "Use one proxy while it works", because a solved challenge is bound to
 the address. Without a group only the fallback fails.
 
-`uye_deploy_trawl_enabled` also puts the uyepress server on `trawl-net` and sets
-`UYEPRESS_UYEDIG__TRAWL_URL` and `UYEPRESS_UYEDIG__ADAPTER_TIMEOUT`, which recreates it once.
+`uye_deploy_trawl_enabled` also puts the uyepress server on `trawl-net` and `proxy-net` and sets
+`UYEPRESS_UYEDIG__TRAWL_URL`, `_ADAPTER_TIMEOUT`, `_PROXY_URL` and `_PROXY_SOURCES`, which recreates
+it once. The named sources always go through proxy-service, because their sites stop answering the
+server's own address. The gateway knows the server as `uyepress-uyepress-server`: give it the same
+proxy group as `infra-trawl-trawl`. Without a group its requests are refused with status 503.
 
 Order for the first install: infra-trawl is released and its GHCR package is public; the service has
 its proxy group; `trawl.yml` with `--check --diff`, then without. A new version of TRAWL has about
