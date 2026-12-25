@@ -798,9 +798,7 @@ Runtime contract: its `docs/deployment.md`. Networks: `uyecast-net` (internal; c
 database `uyecast`, which also holds the covers. `uye_deploy_uyecast_catalog_enabled` gives the server the
 schema `published` of the database `uyecat`, read as `uyecast_app`; it is off while uyecat has no data here.
 
-The images are `ghcr.io/uye-ltd/uyecast-{server,client}`. Their signature names the repository that built
-them, still `uye-ltd/uyebroadcast`: after a rename change `uye_deploy_uyecast_github_repo` in
-`roles/uye_deploy/vars/main.yml` and run `uyecast.yml` once the renamed repository has published a release.
+The images are `ghcr.io/uye-ltd/uyecast-{server,client}`, built and signed by `uye-ltd/uyecast`.
 
 **tg-alerter** posts Grafana's alerts to one Telegram chat. It publishes no port: Grafana calls
 `http://tg-alerter:8000/grafana` on `tg-alerter-net` (internal, owned by the observability group, so Grafana

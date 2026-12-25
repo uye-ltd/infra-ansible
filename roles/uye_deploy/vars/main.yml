@@ -167,8 +167,8 @@ uye_deploy_group_uyeradio:
        manifest: uyeradio-client.yml, health: healthy}
 
 # Programme scheduler of the radio. The server deploys before the client, whose upstream it is.
-# The repository whose deploy.yml signs both images; only this line changes when it is renamed.
-uye_deploy_uyecast_github_repo: uye-ltd/uyebroadcast
+# The repository whose deploy.yml signs both images.
+uye_deploy_uyecast_github_repo: uye-ltd/uyecast
 uye_deploy_group_uyecast:
   name: uyecast
   github_repo: "{{ uye_deploy_uyecast_github_repo }}"
