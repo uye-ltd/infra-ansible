@@ -3,6 +3,8 @@
 #   webhook secret      the value Grafana sends (tasks/observability.yml); enforced every run
 #   bot token, chat id  -e @file with tg_alerter_app_env: {TG_ALERTER_BOT_TOKEN: ..., TG_ALERTER_CHAT_ID: ...};
 #                       each key written when given, kept otherwise
+#   heartbeat           optional TG_ALERTER_HEARTBEAT_URL in the same mapping: a secret URL that tg-alerter
+#                       requests while it reaches Telegram
 - name: Require tg-alerter dependencies
   ansible.builtin.assert:
     that:

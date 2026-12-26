@@ -39,6 +39,7 @@ EXPECTED = {
     'loki.yml': ('loki', 'infra-observability'),
     'tempo.yml': ('tempo', 'infra-observability'),
     'grafana.yml': ('grafana', 'infra-observability'),
+    'alertmanager.yml': ('alertmanager', 'infra-observability'),
     'docker-proxy.yml': ('docker-proxy', 'infra-telemetry'),
     'alloy-gateway.yml': ('alloy-gateway', 'infra-telemetry'),
     'docker-stats.yml': ('docker-stats', 'infra-telemetry'),
@@ -375,6 +376,14 @@ networks:
         self.assertNotIn('ports', service)
         self.assertEqual([f['path'] for f in service['env_file']], [VARS['uye_deploy_tg_alerter_env_path']])
         self.assertEqual(service['environment']['TG_ALERTER_HTTP_HOST'], '0.0.0.0')
+        # The state outlives the container, on the only writable mount.
+        self.assertTrue(service['read_only'])
+        self.assertEqual([(m['source'], m['target']) for m in service['volumes']], [('data', '/data')])
+        self.assertEqual(service['environment']['TG_ALERTER_STATE_PATH'], '/data/state.db')
+        self.assertEqual(service['environment']['TG_ALERTER_TIMEZONE'], 'Europe/Moscow')
+        # The heartbeat URL is a secret: it comes from the operator, never from the manifest.
+        self.assertIn('TG_ALERTER_HEARTBEAT_URL', VARS['uye_deploy_tg_alerter_operator_keys'])
+        self.assertNotIn('TG_ALERTER_HEARTBEAT_URL', service['environment'])
         networks = {r['name']: r for r in VARS['uye_deploy_networks']}
         # Grafana's network exists without tg-alerter, so Grafana starts without it.
         self.assertEqual((networks['tg-alerter-net']['owner'], networks['tg-alerter-net']['internal']),
@@ -395,6 +404,25 @@ networks:
         rendered = jinja2.Environment().from_string(recreate['vars']['uye_deploy_recreate_secret']).render(
             uye_deploy_group_observability=VARS['uye_deploy_group_observability'])
         self.assertEqual(rendered.split(), [f'{k}={v}' for k, v in grafana['secrets'].items()])
+
+    def test_alertmanager_is_private_and_reads_the_shared_secret(self):
+        config = compose_config('infra-observability', COMPOSE / 'alertmanager.yml')
+        service = config['services']['alertmanager']
+        self.assertNotIn('ports', service)
+        self.assertEqual((service['cap_drop'], service['security_opt']), (['ALL'], ['no-new-privileges:true']))
+        self.assertEqual({config['networks'][n]['name'] for n in service['networks']},
+                         {'observability-net', 'tg-alerter-net'})
+        self.assertEqual({name: value['environment'] for name, value in config['secrets'].items()},
+                         {'grafana_tg_alerter_secret': 'GRAFANA_TG_ALERTER_SECRET'})
+        self.assertEqual([(s['target'], s['uid'], s['mode']) for s in service['secrets']],
+                         [('grafana_tg_alerter_secret', '65534', '0400')])
+        item = next(i for i in VARS['uye_deploy_group_observability']['images'] if i['key'] == 'alertmanager')
+        self.assertEqual(item['secrets'],
+                         {'GRAFANA_TG_ALERTER_SECRET': VARS['uye_deploy_tg_alerter_webhook_secret_path']})
+        recreate = task_named('tasks/observability.yml', 'Recreate the deployed Alertmanager when its manifest changed')
+        rendered = jinja2.Environment().from_string(recreate['vars']['uye_deploy_recreate_secret']).render(
+            uye_deploy_group_observability=VARS['uye_deploy_group_observability'])
+        self.assertEqual(rendered.split(), [f'{k}={v}' for k, v in item['secrets'].items()])
 
     def test_uyecast_is_confined_and_publishes_loopback_only(self):
         services = {name: compose_config('uyecast', self.manifest(f'uyecast-{name}.yml'))

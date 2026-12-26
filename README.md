@@ -291,7 +291,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | uye-mail | `uye_deploy_uye_mail_enabled` | uye-mail (outbound mail relay) | none |
 | uye-mail-server | `uye_deploy_uye_mail_server_enabled` | uye-mail-server (inbound mail, repository uye-mail) | none |
 | infra-keycloak | `uye_deploy_keycloak_enabled` | keycloak (keycloak-config is verified and pulled only) | `uye-keycloak-sync` |
-| infra-observability | `uye_deploy_observability_enabled` | prometheus, loki, tempo, grafana | none |
+| infra-observability | `uye_deploy_observability_enabled` | alertmanager, prometheus, loki, tempo, grafana | none |
 | infra-telemetry | `uye_deploy_telemetry_enabled` | docker-proxy, alloy-gateway, docker-stats, alloy-node | none |
 | infra-mongodb | `uye_deploy_mongodb_enabled` | mongo-backup (mongod: see below) | `uye-mongodb-sync` |
 | infra-rabbitmq | `uye_deploy_rabbitmq_enabled` | rabbitmq | `uye-rabbitmq-sync` |
@@ -335,7 +335,7 @@ result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 **A changed manifest or environment.** The executor recreates a service only when its image changes.
 A playbook installs a new manifest under `/etc/uye-deploy/compose/`, but a running container keeps the
 old one until the next release. For uye-gate, the Lexikon backend, the uyepress server,
-uyeradio, uyecast, tg-alerter, Grafana, uye-mail-server, filebrowser and postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
+uyeradio, uyecast, tg-alerter, Grafana, Alertmanager, uye-mail-server, filebrowser and postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
 with, or the environment file changed, any playbook with the role recreates the container with the same
 signed digest.
 
@@ -349,7 +349,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `postgres-offsite/` | only with offsite copies: `access_key_id` and `secret_access_key` of the storage, copied from the Keychain of the control machine by `postgres.yml`, and `ca.pem` |
 | `pgbouncer/userlist.txt` | Derived app-role passwords, root-owned and readable by the pooler group |
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
-| `grafana-tg-alerter-secret` | one hex value, Grafana's fourth Compose secret and the source of `TG_ALERTER_WEBHOOK_SECRET` |
+| `grafana-tg-alerter-secret` | one hex value, Grafana's fourth Compose secret, Alertmanager's only one and the source of `TG_ALERTER_WEBHOOK_SECRET` |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
 | `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `UYEPRESS_CLIENT_SECRET` (only with the Keycloak login of uyepress), `UYERADIO_CLIENT_SECRET` (only with uyeradio), `UYECAST_CLIENT_SECRET` (only with uyecast), `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
@@ -366,7 +366,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` and the optional `UYEPRESS_CLIENT_SECRET`, `UYERADIO_CLIENT_SECRET` and `UYECAST_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 | `uyecast.env` | uyecast server settings: DSNs from the tenant passwords, the broker URL and, only when enabled, the catalogue DSN |
-| `tg-alerter.env` | `TG_ALERTER_WEBHOOK_SECRET` (copy), `TG_ALERTER_BOT_TOKEN`, `TG_ALERTER_CHAT_ID` and optional `TG_ALERTER_MESSAGE_THREAD_ID` from the operator |
+| `tg-alerter.env` | `TG_ALERTER_WEBHOOK_SECRET` (copy), `TG_ALERTER_BOT_TOKEN`, `TG_ALERTER_CHAT_ID` and optional `TG_ALERTER_MESSAGE_THREAD_ID` and `TG_ALERTER_HEARTBEAT_URL` from the operator |
 | `uyeradio.env` | uyeradio server settings: DSNs from the tenant passwords, the broker URL and `UYERADIO_STREAM_SECRET` (generated once) |
 | `uyeradio-icecast.env` | `UYERADIO_ICECAST_SOURCE_PASSWORD`, `UYERADIO_ICECAST_ADMIN_PASSWORD` |
 | `uyeradio-liquidsoap.env` | copies of the source password and the stream secret from the two files above |
@@ -801,7 +801,7 @@ from the checkout `../uyecat`; without data in it the search finds nothing.
 
 The images are `ghcr.io/uye-ltd/uyecast-{server,client}`, built and signed by `uye-ltd/uyecast`.
 
-**tg-alerter** posts Grafana's alerts to one Telegram chat. It publishes no port: Grafana calls
+**tg-alerter** posts the alerts of Grafana and Alertmanager to one Telegram chat. It publishes no port: Grafana calls
 `http://tg-alerter:8000/grafana` on `tg-alerter-net` (internal, owned by the observability group, so Grafana
 starts without tg-alerter), and `tg-alerter-egress` reaches Telegram, at an address fixed in its manifest: the
 one from DNS does not answer from the home network. Both sides get the webhook secret from
@@ -812,7 +812,15 @@ the repository, needed on the first run:
 tg_alerter_app_env:
   TG_ALERTER_BOT_TOKEN: "<token>"
   TG_ALERTER_CHAT_ID: "<chat id>"
+  # Optional and secret: an external monitor's URL, requested while Telegram is reachable. Alertmanager's
+  # always-firing Watchdog alert drives the requests, so their absence also means a broken alert path.
+  TG_ALERTER_HEARTBEAT_URL: "<url>"
 ```
+
+It keeps its state in the volume `tg-alerter_data` (`/data/state.db`) and shows times in `Europe/Moscow`
+(`TG_ALERTER_TIMEZONE` in its manifest). Alertmanager (`ghcr.io/uye-ltd/alertmanager`, a member of the
+observability group) takes Prometheus's alerts on `observability-net` and posts them on `tg-alerter-net` with
+the same webhook secret. It publishes no port and keeps its data in `infra-observability_alertmanager-data`.
 
 **Rollout across the repositories**, each playbook with `--check --diff` first. Update the sibling checkouts
 before a playbook. The flag of uyecast is on in `host_vars`, so once this repository is updated every playbook
@@ -846,6 +854,41 @@ The radio keeps the last channel list it received. tg-alerter: set its flag to `
 with `-e uye_deploy_remove_groups=tg-alerter`, then `sudo docker compose -p tg-alerter down`. Grafana goes on;
 its alerts then reach nobody. uyeradio does without the broker if `rabbitmq-net` and `UYERADIO_BROKER__URL`
 are reverted here.
+
+#### Upgrade: Alertmanager and the state of tg-alerter
+
+This repository must have the new catalog **before** infra-observability releases `alertmanager`. The executor
+records the digests of a whole group per commit: had it accepted the new `main` with four images, adding the
+fifth at the same commit would fail with `accepted SHA tag was retargeted` until another commit reached
+infra-observability's `main`.
+
+1. Release tg-alerter's `main`. Without the new settings it keeps its state in memory. Its image must create
+   `/data` for its user: otherwise the new volume belongs to root and the service cannot write to it. Wait until
+   `/run/uye-deploy/status.json` shows `ok` for tg-alerter at that commit; a playbook recreates the container
+   with the image that already runs.
+2. Check which Prometheus alerts already fire (`curl -s http://127.0.0.1:9090/api/v1/alerts` on the server):
+   they reach Telegram once Alertmanager runs.
+3. Merge this repository and run `tg-alerter.yml -e @/path/outside/repo/tg-alerter.yml`, `--check --diff`
+   first; the file is needed only for a new value, here the heartbeat URL that step 5 tests. It creates both volumes and
+   installs the catalog. Until step 4 the observability group reports an error every cycle and updates
+   nothing, its containers keep running, and `observability.yml` fails: finish step 4 soon.
+4. Release infra-observability's `main` (a commit that the executor has not accepted) and make the package
+   `ghcr.io/uye-ltd/alertmanager` public. While it is private, the whole group stays in error. Then run
+   `observability.yml`, `--check --diff` first; it must report `ok`.
+5. Test the external monitor (period 10 min, grace 10 min), once it shows requests; they start after step 4.
+   The executor restarts a stopped service within
+   about a minute, so stop its timer first, on the server:
+   `sudo systemctl stop uye-deploy.timer && sudo docker compose -p tg-alerter stop`. After about 25 minutes the
+   monitor must have reported it. Then `sudo docker compose -p tg-alerter start && sudo systemctl start
+   uye-deploy.timer`. No releases are deployed while the timer is stopped.
+
+**Way back.** Alertmanager: first revert the infra-observability release and push it, then revert this
+repository and run `uye-deploy.yml`. In the other order, or without a new commit, the group fails with
+`accepted SHA tag was retargeted`. Between the two the group reports an error. Then
+`sudo docker rm -f infra-observability-alertmanager-1`; the volume stays. tg-alerter: revert its manifest here
+and run `tg-alerter.yml`; it runs without the volume, keeping state in memory. Revert its image, if needed, by
+a new commit on its `main`. The heartbeat URL stays in `tg-alerter.env` until removed there by hand. Pause the
+monitor after either way back: without the Watchdog it hears nothing.
 
 ### proxy-service
 
