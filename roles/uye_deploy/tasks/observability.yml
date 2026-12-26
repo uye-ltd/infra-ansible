@@ -28,3 +28,14 @@
       {% for name, path in (uye_deploy_group_observability.images | selectattr('key', 'equalto', 'grafana')
       | first).secrets.items() %}{{ name }}={{ path }} {% endfor %}
     uye_deploy_recreate_env_changed: false
+
+- name: Recreate the deployed Alertmanager when its manifest changed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: infra-observability
+    uye_deploy_recreate_service: alertmanager
+    uye_deploy_recreate_manifest: alertmanager.yml
+    uye_deploy_recreate_secret: >-
+      {% for name, path in (uye_deploy_group_observability.images | selectattr('key', 'equalto', 'alertmanager')
+      | first).secrets.items() %}{{ name }}={{ path }} {% endfor %}
+    uye_deploy_recreate_env_changed: false

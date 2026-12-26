@@ -9,6 +9,10 @@ services:
       TG_ALERTER_ENVIRONMENT: production
       TG_ALERTER_HTTP_HOST: 0.0.0.0
       TG_ALERTER_HTTP_PORT: "8000"
+      # The image creates /data for its user; the empty volume takes the owner from it.
+      TG_ALERTER_STATE_PATH: /data/state.db
+      TG_ALERTER_TIMEZONE: Europe/Moscow
+    volumes: [data:/data]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     read_only: true
@@ -30,6 +34,10 @@ services:
     # The address that DNS gives for the Bot API does not answer from the home network; this one of
     # Telegram does. TLS still checks the name. When alerts stop, look here first.
     extra_hosts: ["api.telegram.org:149.154.167.220"]
+volumes:
+  data:
+    external: true
+    name: tg-alerter_data
 networks:
   # Grafana calls http://tg-alerter:8000/grafana.
   alerts:

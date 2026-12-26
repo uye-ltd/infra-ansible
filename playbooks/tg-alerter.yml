@@ -5,6 +5,7 @@
 #
 # The first run needs the bot token and the chat id, from a file outside the repository; later runs keep them:
 #   -e @/path/outside/repo/tg-alerter.yml   # tg_alerter_app_env: {TG_ALERTER_BOT_TOKEN: ..., TG_ALERTER_CHAT_ID: ...}
+# The same mapping takes the optional TG_ALERTER_HEARTBEAT_URL, a secret URL of an external monitor.
 - name: Install trusted tg-alerter release
   hosts: servers
   become: true

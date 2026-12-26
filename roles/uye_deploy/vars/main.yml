@@ -70,6 +70,14 @@ uye_deploy_group_observability:
   github_repo: uye-ltd/infra-observability
   workflow: ci.yml
   images:
+    - key: alertmanager
+      repo: ghcr.io/uye-ltd/alertmanager
+      project: infra-observability
+      service: alertmanager
+      manifest: alertmanager.yml
+      health: healthy
+      secrets:
+        GRAFANA_TG_ALERTER_SECRET: /etc/uye-deploy/secrets/grafana-tg-alerter-secret
     - {key: prometheus, repo: ghcr.io/uye-ltd/prometheus, project: infra-observability, service: prometheus,
        manifest: prometheus.yml, health: healthy}
     - {key: loki, repo: ghcr.io/uye-ltd/loki, project: infra-observability, service: loki,
@@ -238,6 +246,7 @@ uye_deploy_volumes:
   - {name: infra-observability_loki-data, owner: infra-observability}
   - {name: infra-observability_tempo-data, owner: infra-observability}
   - {name: infra-observability_grafana-data, owner: infra-observability}
+  - {name: infra-observability_alertmanager-data, owner: infra-observability}
   - {name: infra-telemetry_docker-proxy, owner: infra-telemetry}
   - {name: infra-telemetry_alloy-node-data, owner: infra-telemetry}
   - {name: infra-telemetry_alloy-gateway-data, owner: infra-telemetry}
@@ -248,6 +257,7 @@ uye_deploy_volumes:
   - {name: infra-rabbitmq_rabbitmq-data, owner: infra-rabbitmq}
   - {name: infra-edge_certbot_certs, owner: infra-edge, create: false}
   - {name: infra-portainer_portainer-data, owner: infra-portainer, create: false}
+  - {name: tg-alerter_data, owner: tg-alerter}
   - {name: uyepress_data, owner: uyepress}
   - {name: uyeradio_playlists, owner: uyeradio}
   - {name: uyeradio_data, owner: uyeradio}
@@ -289,8 +299,8 @@ uye_deploy_networks:
   # uyecast: client<->server only (no egress); the client's published port needs the other one.
   - {name: uyecast-net, owner: uyecast, internal: true}
   - {name: uyecast-public, owner: uyecast, internal: false}
-  # Grafana posts its alerts to http://tg-alerter:8000 (no egress). Grafana's manifest needs the network,
-  # so Grafana's group owns it: it exists also without tg-alerter. tg-alerter-egress reaches Telegram.
+  # Grafana and Alertmanager post their alerts to http://tg-alerter:8000 (no egress). Their manifests need the
+  # network, so their group owns it: it exists also without tg-alerter. tg-alerter-egress reaches Telegram.
   - {name: tg-alerter-net, owner: infra-observability, internal: true}
   - {name: tg-alerter-egress, owner: tg-alerter, internal: false}
   # proxy-service: consumers join proxy-net (no egress) and call http://proxy-service:8000;
@@ -427,6 +437,7 @@ uye_deploy_tg_alerter_operator_keys:
   - TG_ALERTER_BOT_TOKEN
   - TG_ALERTER_CHAT_ID
   - TG_ALERTER_MESSAGE_THREAD_ID
+  - TG_ALERTER_HEARTBEAT_URL
 
 # Keycloak secret files (tasks/keycloak.yml). files/uye-keycloak-sync reads keycloak-config.env.
 uye_deploy_keycloak_env_path: /etc/uye-deploy/secrets/keycloak.env

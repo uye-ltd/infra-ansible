@@ -1,0 +1,48 @@
+services:
+  alertmanager:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Compose copies environment-sourced secrets into the container filesystem, which a
+    # read-only root filesystem rejects. The other hardening options still apply.
+    read_only: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 128m
+    volumes: [alertmanager-data:/alertmanager]
+    secrets:
+      # The image runs as nobody.
+      - source: grafana_tg_alerter_secret
+        target: grafana_tg_alerter_secret
+        uid: "65534"
+        gid: "65534"
+        mode: "0400"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks: [observability, alerts]
+# The same secret as Grafana's: both post to tg-alerter. The executor passes it through its own process
+# environment (targets.json "secrets").
+secrets:
+  grafana_tg_alerter_secret:
+    environment: GRAFANA_TG_ALERTER_SECRET
+volumes:
+  alertmanager-data:
+    external: true
+    name: infra-observability_alertmanager-data
+networks:
+  # Prometheus sends its alerts to http://alertmanager:9093.
+  observability:
+    external: true
+    name: observability-net
+  # http://tg-alerter:8000, where the alerts go.
+  alerts:
+    external: true
+    name: tg-alerter-net
