@@ -6,6 +6,7 @@
 #   uyepress         the second site, only with uye_deploy_uyepress_keycloak_login
 #   uyeradio         the third site, only with uye_deploy_uyeradio_enabled
 #   uyecast          the fourth site, only with uye_deploy_uyecast_enabled
+#   uyecat           the fifth site, only with uye_deploy_uyecat_enabled
 - name: Require uye-gate dependencies
   ansible.builtin.assert:
     that:
@@ -61,6 +62,9 @@
     uye_deploy_uye_gate_uyecast_secret: >-
       {{ (uye_deploy_uye_gate_raw.results[1].content | default('') | b64decode
           | regex_findall('(?m)^UYECAST_CLIENT_SECRET=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uye_gate_uyecat_secret: >-
+      {{ (uye_deploy_uye_gate_raw.results[1].content | default('') | b64decode
+          | regex_findall('(?m)^UYECAT_CLIENT_SECRET=([0-9a-f]{64})$')) | first | default('') }}
   no_log: true
 
 - name: Check that every uye-gate secret is present
@@ -70,7 +74,8 @@
          | map('length') | list == [64, 64, 64]
          and (uye_deploy_uye_gate_uyepress_secret | length == 64 or not uye_deploy_uyepress_keycloak_login | bool)
          and (uye_deploy_uye_gate_uyeradio_secret | length == 64 or not uye_deploy_uyeradio_enabled | bool)
-         and (uye_deploy_uye_gate_uyecast_secret | length == 64 or not uye_deploy_uyecast_enabled | bool) }}
+         and (uye_deploy_uye_gate_uyecast_secret | length == 64 or not uye_deploy_uyecast_enabled | bool)
+         and (uye_deploy_uye_gate_uyecat_secret | length == 64 or not uye_deploy_uyecat_enabled | bool) }}
   no_log: true
 
 # In check mode a secret may be missing because it was not seeded for real.
@@ -78,7 +83,8 @@
   ansible.builtin.assert:
     that: uye_deploy_uye_gate_complete | bool
     fail_msg: >-
-      TENANT_UYE_GATE_* or a client secret (LEXIKON_, UYEPRESS_, UYERADIO_, UYECAST_) is missing: merge infra-postgres
+      TENANT_UYE_GATE_* or a client secret (LEXIKON_, UYEPRESS_, UYERADIO_, UYECAST_, UYECAT_)
+      is missing: merge infra-postgres
       postgres/tenants/uye-gate.conf, keep that checkout next to infra-ansible and run
       playbooks/postgres.yml, then playbooks/keycloak.yml
     success_msg: uye-gate secrets present
@@ -146,6 +152,21 @@
       {{ name }}='{{ value }}'
       {% endfor %}
     state: "{{ (uye_deploy_uyecast_enabled | bool) | ternary('present', 'absent') }}"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  no_log: true
+
+- name: Set or remove the site uyecat
+  ansible.builtin.blockinfile:
+    path: "{{ uye_deploy_uye_gate_env_path }}"
+    marker: "# {mark} site uyecat"
+    block: |
+      {% for name, value in uye_deploy_uye_gate_uyecat_env.items() %}
+      {{ name }}='{{ value }}'
+      {% endfor %}
+    state: "{{ (uye_deploy_uyecat_enabled | bool) | ternary('present', 'absent') }}"
     owner: root
     group: root
     mode: '0600'

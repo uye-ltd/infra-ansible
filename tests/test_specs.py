@@ -54,6 +54,9 @@ EXPECTED = {
     'uyeradio-client.yml': ('uyeradio-client', 'uyeradio'),
     'uyecast-server.yml': ('uyecast-server', 'uyecast'),
     'uyecast-client.yml': ('uyecast-client', 'uyecast'),
+    'uyecat-server.yml': ('uyecat-server', 'uyecat'),
+    'uyecat-worker.yml': ('uyecat-worker', 'uyecat'),
+    'uyecat-client.yml': ('uyecat-client', 'uyecat'),
     'tg-alerter.yml': ('tg-alerter', 'tg-alerter'),
     'proxy-service.yml': ('proxy-service', 'proxy-service'),
     'trawl.yml': ('trawl', 'infra-trawl'),
@@ -144,6 +147,13 @@ def render_uyeradio(service, music=(), channels='{}\n'):
         uye_deploy_uyeradio_music_paths=music, uye_deploy_uyeradio_channels=channels)
 
 
+def render_uyecat(service, trawl=False):
+    """uyecat-server.yml or -worker.yml as Ansible renders them: with trim_blocks."""
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True)
+    env.filters['bool'] = bool
+    return env.from_string((TEMPLATES / f'uyecat-{service}.yml.j2').read_text()).render(uye_deploy_trawl_enabled=trawl)
+
+
 def task_named(path, name):
     return next(task for task in yaml.safe_load((ROLE / path).read_text()) if task['name'] == name)
 
@@ -187,6 +197,10 @@ class TrustedSpecsTest(unittest.TestCase):
         if filename == 'uyecast-server.yml':
             path = self.rendered / filename
             path.write_text(render(TEMPLATES / 'uyecast-server.yml.j2'))
+            return path
+        if filename in ('uyecat-server.yml', 'uyecat-worker.yml'):
+            path = self.rendered / filename
+            path.write_text(render_uyecat(filename[len('uyecat-'):-len('.yml')]))
             return path
         if filename == 'pgbouncer.yml':
             path = self.rendered / filename
@@ -476,6 +490,113 @@ networks:
         self.assertEqual(VARS['uye_deploy_group_uyecast']['github_repo'], '{{ uye_deploy_uyecast_github_repo }}')
         self.assertIn('cast.uye.rocks', yaml.safe_load((ROOT / 'roles/edge/defaults/main.yml').read_text())['edge_cert_domains'])
 
+    def uyecat(self, trawl=False):
+        configs = {}
+        for name in ('server', 'worker', 'client'):
+            path = self.manifest(f'uyecat-{name}.yml')
+            if trawl and name != 'client':
+                path = self.rendered / f'uyecat-{name}-trawl.yml'
+                path.write_text(render_uyecat(name, trawl=True))
+            configs[name] = compose_config('uyecat', path)
+        return ({name: c['services'][f'uyecat-{name}'] for name, c in configs.items()},
+                {name: {c['networks'][n]['name'] for n in c['services'][f'uyecat-{name}']['networks']}
+                 for name, c in configs.items()})
+
+    def test_uyecat_is_confined_and_publishes_loopback_only(self):
+        services, networks = self.uyecat()
+        for name, limit in (('server', 512), ('worker', 2048), ('client', 128)):
+            with self.subTest(name):
+                service = services[name]
+                self.assertTrue(service['read_only'])
+                self.assertEqual((service['cap_drop'], service['security_opt']), (['ALL'], ['no-new-privileges:true']))
+                self.assertEqual(int(service['mem_limit']), limit * 1024 ** 2)
+                self.assertNotIn('volumes', service)
+                self.assertNotIn('user', service)  # the images have their own
+        self.assertEqual(networks, {
+            'client': {'uyecat-net', 'uyecat-public'},
+            'server': {'uyecat-net', 'uyecat-egress', 'postgres-net', 'auth-net', 'gate-net', 'telemetry-net'},
+            'worker': {'uyecat-egress', 'postgres-net', 'telemetry-net', 'tg-alerter-net'}})
+        declared = {r['name']: r for r in VARS['uye_deploy_networks']}
+        self.assertEqual({name: declared[name]['internal'] for name in ('uyecat-net', 'uyecat-public', 'uyecat-egress')},
+                         {'uyecat-net': True, 'uyecat-public': False, 'uyecat-egress': False})
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in services['client']['ports']],
+                         [('127.0.0.1', '8019', 8080)])
+        self.assertEqual(services['client']['environment'], {'API_UPSTREAM': 'http://uyecat-server:8040'})
+        self.assertFalse(services['server'].get('ports') or services['worker'].get('ports'))
+        self.assertEqual((services['server']['command'], services['worker']['command']), (['serve'], ['worker']))
+        self.assertNotIn('healthcheck', services['server'])  # the image has it
+        self.assertEqual(services['worker']['healthcheck']['test'], ['CMD', 'uyecat', 'worker', '--check'])
+        self.assertEqual((services['server']['stop_grace_period'], services['worker']['stop_grace_period']),
+                         ('30s', '1m0s'))
+        self.assertLess(int(services['worker']['environment']['UYECAT_WORKER_STOP_TIMEOUT']), 60)
+        for name, port, job in (('server', '8040', 'uyecat'), ('worker', '8044', 'uyecat-worker')):
+            self.assertEqual({k: v for k, v in services[name]['labels'].items() if k.startswith('uye.telemetry.')}, {
+                'uye.telemetry.scrape': 'true', 'uye.telemetry.port': port, 'uye.telemetry.job': job})
+        self.assertEqual(services['worker']['environment']['UYECAT_WORKER_METRICS_PORT'], '8044')
+
+    def test_uyecat_worker_never_gets_the_owner_of_the_schema(self):
+        services, _ = self.uyecat()
+        files = {name: [f['path'] for f in services[name].get('env_file', [])] for name in services}
+        shared, server = VARS['uye_deploy_uyecat_env_path'], VARS['uye_deploy_uyecat_server_env_path']
+        self.assertEqual(files, {'server': [shared, server], 'worker': [shared], 'client': []})
+        shared_env, server_env = VARS['uye_deploy_uyecat_managed_env'], VARS['uye_deploy_uyecat_server_managed_env']
+        self.assertNotIn('uyecat_owner', json.dumps(shared_env))
+        self.assertIn('uyecat_owner', server_env['UYECAT_DB_MIGRATION_URL'])
+        self.assertTrue(server_env['UYECAT_DB_MIGRATION_URL'].startswith('postgresql+asyncpg://'))
+        self.assertIn('@postgres:5432/', server_env['UYECAT_DB_MIGRATION_URL'])
+
+    def test_uyecat_joins_trawl_only_while_it_is_on(self):
+        services, networks = self.uyecat(trawl=True)
+        for name in ('server', 'worker'):
+            self.assertIn('trawl-net', networks[name])
+            self.assertEqual(services[name]['environment']['UYECAT_BANDCAMP_TRAWL_URL'], 'http://trawl:8191')
+        self.assertNotIn('UYECAT_BANDCAMP_TRAWL_URL', json.dumps(self.uyecat()[0]))
+
+    def test_uyecat_addresses_agree_and_its_inputs_are_protected(self):
+        shared, server = VARS['uye_deploy_uyecat_managed_env'], VARS['uye_deploy_uyecat_server_managed_env']
+        gate = VARS['uye_deploy_uye_gate_managed_env']
+        self.assertEqual(server['UYECAT_API_ALLOWED_HOSTS'].split(','), ['cat.uye.rocks', 'uyecat-server'])
+        self.assertEqual(server['UYECAT_API_SPOTIFY_REDIRECT_URI'], 'https://cat.uye.rocks/spotify/callback')
+        self.assertEqual(shared['UYECAT_NOTIFY_WEB_URL'], 'https://cat.uye.rocks')
+        for name in ('ISSUER', 'INTERNAL_URL'):
+            self.assertEqual(server[f'UYECAT_KEYCLOAK_{name}'], gate[f'APP_KEYCLOAK__{name}'])
+        # The whole site or nothing, no second factor and the default body limit.
+        site = VARS['uye_deploy_uye_gate_uyecat_env']
+        self.assertEqual({name.removeprefix('APP_SITES__UYECAT__'): value for name, value in site.items()}, {
+            'HOST': 'cat.uye.rocks', 'UPSTREAM': 'http://uyecat-server:8040', 'CLIENT_ID': 'uyecat',
+            'CLIENT_SECRET': '{{ uye_deploy_uye_gate_uyecat_secret }}'})
+        self.assertFalse(set(VARS['uye_deploy_uyecat_operator_keys']) & set(shared) | set(VARS['uye_deploy_uyecat_operator_keys']) & set(server))
+        for task in yaml.safe_load((ROLE / 'tasks/uyecat.yml').read_text()):
+            if re.search(r'_password\b|slurp|managed_env|uyecat_app_env', json.dumps(task)):
+                self.assertIs(task.get('no_log'), True, task['name'])
+        required = task_named('tasks/uyecat.yml', 'Require uyecat dependencies')['ansible.builtin.assert']['that']
+        for group in ('postgres', 'keycloak', 'telemetry', 'lexikon', 'uye_gate', 'observability', 'tg_alerter'):
+            self.assertIn(f'uye_deploy_{group}_enabled | bool', required)
+        self.assertIs(DEFAULTS['uye_deploy_uyecat_enabled'], False)
+        self.assertIn('https://github.com/{{ uye_deploy_uyecat_github_repo }}/.github/workflows/deploy.yml@refs/heads/main',
+                      (ROOT / 'playbooks/uyecat.yml').read_text())
+        self.assertIn('cat.uye.rocks', yaml.safe_load((ROOT / 'roles/edge/defaults/main.yml').read_text())['edge_cert_domains'])
+
+    def test_tg_alerter_gets_the_secret_of_the_messages_only_with_uyecat(self):
+        task = task_named('tasks/tg-alerter.yml', 'Set or remove the secret of the services that send messages')
+        self.assertEqual(task['ansible.builtin.lineinfile']['state'],
+                         "{{ (uye_deploy_uyecat_enabled | bool) | ternary('present', 'absent') }}")
+        self.assertIs(task['no_log'], True)
+        self.assertIn('TG_ALERTER_MESSAGES_SECRET=', task['ansible.builtin.lineinfile']['line'])
+        seed = task_named('tasks/tg-alerter.yml', 'Seed the secret of the services that send messages once')
+        self.assertEqual(seed['vars']['uye_deploy_secret_file'], '{{ uye_deploy_uyecat_notify_secret_path }}')
+        # Another file than the webhook secret: a sender of messages must not fake alerts.
+        self.assertNotEqual(VARS['uye_deploy_uyecat_notify_secret_path'], VARS['uye_deploy_tg_alerter_webhook_secret_path'])
+        names = [item['name'] for item in yaml.safe_load((ROLE / 'tasks/main.yml').read_text())]
+        self.assertLess(names.index('Install tg-alerter environment when enabled'), names.index('Install uyecat inputs when enabled'))
+
+    def test_uyecat_group_releases_the_server_image_twice_in_order(self):
+        images = VARS['uye_deploy_group_uyecat']['images']
+        self.assertEqual([(i['key'], i['repo'], i['service']) for i in images], [
+            ('server', 'ghcr.io/uye-ltd/uyecat-server', 'uyecat-server'),
+            ('worker', 'ghcr.io/uye-ltd/uyecat-server', 'uyecat-worker'),
+            ('client', 'ghcr.io/uye-ltd/uyecat-client', 'uyecat-client')])
+
     def test_uyeradio_and_uyecast_reach_the_broker_with_their_own_users(self):
         for name in ('uyecast', 'uyeradio'):
             env = VARS[f'uye_deploy_{name}_managed_env']
@@ -632,9 +753,10 @@ networks:
         base = {f'uye_deploy_uye_gate_{name}': 'a' * 64 for name in ('owner_password', 'app_password', 'lexikon_secret')}
         off = {'uye_deploy_uyepress_keycloak_login': False, 'uye_deploy_uye_gate_uyepress_secret': '',
                'uye_deploy_uyeradio_enabled': False, 'uye_deploy_uye_gate_uyeradio_secret': '',
-               'uye_deploy_uyecast_enabled': False, 'uye_deploy_uye_gate_uyecast_secret': ''}
+               'uye_deploy_uyecast_enabled': False, 'uye_deploy_uye_gate_uyecast_secret': '',
+               'uye_deploy_uyecat_enabled': False, 'uye_deploy_uye_gate_uyecat_secret': ''}
         for flag, name in (('uyepress_keycloak_login', 'uyepress'), ('uyeradio_enabled', 'uyeradio'),
-                           ('uyecast_enabled', 'uyecast')):
+                           ('uyecast_enabled', 'uyecast'), ('uyecat_enabled', 'uyecat')):
             for enabled, secret, expected in ((False, '', True), (True, '', False), (True, 'b' * 64, True)):
                 with self.subTest((name, enabled, secret)):
                     self.assertIs(complete(**{**base, **off, f'uye_deploy_{flag}': enabled,
@@ -649,6 +771,7 @@ networks:
         steps = ['Install executor code and root-owned helpers', 'Create or verify declared Docker volumes and networks',
                  'Install Keycloak secrets when enabled', 'Install uyepress server environment when enabled',
                  'Install uyeradio inputs when enabled', 'Install uyecast inputs when enabled',
+                 'Install uyecat inputs when enabled',
                  'Install uye-gate environment when enabled', 'Validate installed Compose manifests']
         self.assertEqual(sorted(steps, key=names.index), steps)
         recreated = [task for task in yaml.safe_load((ROLE / 'tasks/uyepress.yml').read_text())
@@ -1256,27 +1379,27 @@ class TargetsTemplateTest(unittest.TestCase):
         active += [catalog['uye_deploy_group_edge'], catalog['uye_deploy_group_portainer']]
         if flags.get('uyepress'):
             active.append(catalog['uye_deploy_group_uyepress'])
-        for name in ('uyeradio', 'uyecast', 'proxy_service', 'trawl', 'uye_gate', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
+        for name in ('uyeradio', 'uyecast', 'uyecat', 'proxy_service', 'trawl', 'uye_gate', 'filebrowser', 'lexikon', 'shm', 'navidrome', 'plex'):
             if flags.get(name):
                 active.append(catalog[f'uye_deploy_group_{name}'])
         # Ansible resolves the variable; plain Jinja would keep its name.
         for group in active:
-            if group['name'] == 'uyecast':
-                group['github_repo'] = catalog['uye_deploy_uyecast_github_repo']
+            if group['name'] in ('uyecast', 'uyecat'):
+                group['github_repo'] = catalog[f"uye_deploy_{group['name']}_github_repo"]
         if flags.get('tg_alerter'):
             active.insert(active.index(catalog['uye_deploy_group_portainer']) + 1, catalog['uye_deploy_group_tg_alerter'])
         return json.loads(render(ROLE / 'templates/targets.json.j2', uye_deploy_active_groups=active))
 
     def test_all_groups_render_in_reconcile_order_and_pass_allowlist(self):
         targets = self.groups(postgres=True, uye_mail=True, uye_mail_server=True, keycloak=True, observability=True, telemetry=True, mongodb=True, rabbitmq=True,
-                              tg_alerter=True, uyepress=True, uyeradio=True, uyecast=True, proxy_service=True, trawl=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
+                              tg_alerter=True, uyepress=True, uyeradio=True, uyecast=True, uyecat=True, proxy_service=True, trawl=True, uye_gate=True, filebrowser=True, lexikon=True, shm=True, navidrome=True, plex=True)
         self.assertEqual([group['name'] for group in targets['groups']],
                          ['infra-postgres', 'uye-mail', 'uye-mail-server', 'infra-keycloak', 'infra-observability', 'infra-telemetry',
                           'infra-mongodb', 'infra-rabbitmq', 'infra-edge', 'infra-portainer', 'tg-alerter', 'uyepress', 'uyeradio',
-                          'uyecast', 'proxy-service',
+                          'uyecast', 'uyecat', 'proxy-service',
                           'infra-trawl', 'uye-gate', 'filebrowser', 'lexikon', 'shm', 'navidrome-hub', 'plex-hub'])
         with patch.object(executor, 'read_json', return_value=targets), patch.object(executor, 'trusted'):
-            self.assertEqual(len(executor.allowlist()), 22)
+            self.assertEqual(len(executor.allowlist()), 23)
         for group in targets['groups']:
             for item in group['images']:
                 if item['key'] == 'keycloak-config':

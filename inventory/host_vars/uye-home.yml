@@ -59,6 +59,7 @@ wireguard_dnsmasq_internal_names:
   - plex.uye.rocks
   - mail.uye.rocks
   - cast.uye.rocks
+  - cat.uye.rocks
 # Keep the VPN upstream independent of the router's LAN DNS overrides.
 wireguard_upstream_dns: "8.8.8.8"
 wireguard_lan_dns_enabled: true
@@ -132,8 +133,12 @@ uye_deploy_uyeradio_music_paths: []
 uye_deploy_uyeradio_playlist_rules: {}
 # Install with playbooks/uyecast.yml (needs the Postgres tenant, the RabbitMQ user and the published images).
 uye_deploy_uyecast_enabled: true
-# The track catalogue of uyecat (playbooks/uyecat-schema.yml). It is empty until uyecat has data in production.
-uye_deploy_uyecast_catalog_enabled: true
+# The track catalogue of uyecat. Off until uyecat has built it once; then set true and run
+# playbooks/uyecast.yml.
+uye_deploy_uyecast_catalog_enabled: false
+# Install with playbooks/uyecat.yml (needs the Postgres tenant, the Keycloak client and the published
+# images); set true after its first successful run. README, "uyecat".
+uye_deploy_uyecat_enabled: false
 # Installed with playbooks/tg-alerter.yml. The bot token and the chat id are only on the server.
 uye_deploy_tg_alerter_enabled: true
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).

@@ -1,0 +1,166 @@
+---
+# Root-owned 0600 files under /etc/uye-deploy/secrets, read through Compose env_file:
+#   uyecat.env          server and worker: the runtime DSN from the uyecat Postgres tenant, the secret of
+#                       the messages (tasks/tg-alerter.yml creates it) and fixed settings, enforced every
+#                       run; the operator's inputs from -e @file with uyecat_app_env:
+#                       {UYECAT_CLIENT_ID: ..., ...}, each key written when given, kept otherwise (remove
+#                       a key by hand)
+#   uyecat-server.env   server only: the DSN of the owner, which runs the migrations, and the settings of
+#                       the API
+# The client secret of the login is seeded by tasks/keycloak.yml and used by tasks/uye-gate.yml.
+- name: Require uyecat dependencies
+  ansible.builtin.assert:
+    that:
+      - uye_deploy_postgres_enabled | bool
+      - uye_deploy_keycloak_enabled | bool
+      - uye_deploy_telemetry_enabled | bool
+      - uye_deploy_lexikon_enabled | bool
+      - uye_deploy_uye_gate_enabled | bool
+      - uye_deploy_observability_enabled | bool
+      - uye_deploy_tg_alerter_enabled | bool
+    fail_msg: >-
+      uyecat requires the Postgres, Keycloak, telemetry, Lexikon (it owns gate-net), uye-gate,
+      observability (it owns tg-alerter-net) and tg-alerter release groups.
+
+- name: Validate uyecat operator inputs
+  ansible.builtin.assert:
+    that:
+      - uyecat_app_env | default({}) is mapping
+      - >-
+        uyecat_app_env | default({}) | dict2items | map(attribute='key')
+        | difference(uye_deploy_uyecat_operator_keys) | length == 0
+      - >-
+        uyecat_app_env | default({}) | dict2items | map(attribute='value') | map('string')
+        | select('search', "['\n\r]") | list | length == 0
+    fail_msg: >-
+      uyecat_app_env may set only {{ uye_deploy_uyecat_operator_keys | join(', ') }},
+      values without single quotes or newlines
+    success_msg: uyecat inputs valid
+  no_log: true
+
+- name: Record the uyecat environment checksums before changes
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ uye_deploy_uyecat_env_path }}"
+    - "{{ uye_deploy_uyecat_server_env_path }}"
+  register: uye_deploy_uyecat_env_before
+
+- name: Check the secret files that uyecat reads
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/uye-deploy/secrets/postgres-tenants.env
+    - "{{ uye_deploy_uyecat_notify_secret_path }}"
+  register: uye_deploy_uyecat_inputs
+
+- name: Read the secret files that uyecat reads
+  ansible.builtin.slurp:
+    src: "{{ item.item }}"
+  loop: "{{ uye_deploy_uyecat_inputs.results }}"
+  loop_control:
+    label: "{{ item.item | basename }}"
+  when: item.stat.exists or not ansible_check_mode
+  register: uye_deploy_uyecat_raw
+  no_log: true
+
+- name: Extract uyecat secrets without shell sourcing
+  ansible.builtin.set_fact:
+    uye_deploy_uyecat_owner_password: >-
+      {{ (uye_deploy_uyecat_raw.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYECAT_OWNER_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uyecat_app_password: >-
+      {{ (uye_deploy_uyecat_raw.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^TENANT_UYECAT_APP_PASSWORD=([0-9a-f]{64})$')) | first | default('') }}
+    uye_deploy_uyecat_notify_secret: >-
+      {{ (uye_deploy_uyecat_raw.results[1].content | default('') | b64decode
+          | regex_findall('^([0-9a-f]{64})\n?$')) | first | default('') }}
+  no_log: true
+
+- name: Check that every uyecat secret is present
+  ansible.builtin.set_fact:
+    uye_deploy_uyecat_complete: >-
+      {{ [uye_deploy_uyecat_owner_password, uye_deploy_uyecat_app_password, uye_deploy_uyecat_notify_secret]
+         | map('length') | list == [64, 64, 64] }}
+  no_log: true
+
+# In check mode a secret may be missing because it was not seeded for real.
+- name: Require the uyecat Postgres tenant and the secret of the messages
+  ansible.builtin.assert:
+    that: uye_deploy_uyecat_complete | bool
+    fail_msg: >-
+      TENANT_UYECAT_* or {{ uye_deploy_uyecat_notify_secret_path }} is missing: merge infra-postgres
+      postgres/tenants/uyecat.conf, keep that checkout next to infra-ansible and run playbooks/postgres.yml
+    success_msg: uyecat secrets present
+  when: not ansible_check_mode
+
+- name: Write managed uyecat settings
+  ansible.builtin.lineinfile:
+    path: "{{ item.0.path }}"
+    regexp: "^{{ item.1.key }}="
+    line: "{{ item.1.key }}='{{ item.1.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: >-
+    {{ [{'path': uye_deploy_uyecat_env_path}] | product(uye_deploy_uyecat_managed_env | dict2items) | list
+       + [{'path': uye_deploy_uyecat_server_env_path}]
+         | product(uye_deploy_uyecat_server_managed_env | dict2items) | list }}
+  loop_control:
+    label: "{{ item.0.path | basename }} {{ item.1.key }}"
+  when: uye_deploy_uyecat_complete | bool
+  no_log: true
+
+- name: Write the uyecat operator inputs when given
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_uyecat_env_path }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}='{{ item.value }}'"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  loop: "{{ uyecat_app_env | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+
+- name: Record the uyecat environment checksums after changes
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ uye_deploy_uyecat_env_path }}"
+    - "{{ uye_deploy_uyecat_server_env_path }}"
+  register: uye_deploy_uyecat_env_after
+
+- name: Render trusted uyecat Compose manifests
+  ansible.builtin.template:
+    src: "compose/uyecat-{{ item }}.yml.j2"
+    dest: "/etc/uye-deploy/compose/uyecat-{{ item }}.yml"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [server, worker]
+
+# The server first: it migrates the schema that the worker waits for.
+- name: Recreate the deployed uyecat containers when needed
+  ansible.builtin.include_tasks: recreate.yml
+  vars:
+    uye_deploy_recreate_project: uyecat
+    uye_deploy_recreate_service: "uyecat-{{ item.service }}"
+    uye_deploy_recreate_manifest: "uyecat-{{ item.service }}.yml"
+    uye_deploy_recreate_text: "{{ item.text }}"
+    uye_deploy_recreate_env_changed: >-
+      {{ (item.service != 'client'
+          and uye_deploy_uyecat_env_before.results[0].stat.checksum | default('')
+              != uye_deploy_uyecat_env_after.results[0].stat.checksum | default(''))
+         or (item.service == 'server'
+             and uye_deploy_uyecat_env_before.results[1].stat.checksum | default('')
+                 != uye_deploy_uyecat_env_after.results[1].stat.checksum | default('')) }}
+  loop:
+    - {service: server, text: "{{ lookup('ansible.builtin.template', 'compose/uyecat-server.yml.j2') }}"}
+    - {service: worker, text: "{{ lookup('ansible.builtin.template', 'compose/uyecat-worker.yml.j2') }}"}
+    - {service: client, text: "{{ lookup('ansible.builtin.file', 'compose/uyecat-client.yml') }}"}
+  loop_control:
+    label: "{{ item.service }}"

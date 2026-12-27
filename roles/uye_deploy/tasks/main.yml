@@ -20,6 +20,7 @@
          + ((uye_deploy_uyepress_enabled | bool) | ternary([uye_deploy_group_uyepress], []))
          + ((uye_deploy_uyeradio_enabled | bool) | ternary([uye_deploy_group_uyeradio], []))
          + ((uye_deploy_uyecast_enabled | bool) | ternary([uye_deploy_group_uyecast], []))
+         + ((uye_deploy_uyecat_enabled | bool) | ternary([uye_deploy_group_uyecat], []))
          + ((uye_deploy_proxy_service_enabled | bool) | ternary([uye_deploy_group_proxy_service], []))
          + ((uye_deploy_trawl_enabled | bool) | ternary([uye_deploy_group_trawl], []))
          + ((uye_deploy_uye_gate_enabled | bool) | ternary([uye_deploy_group_uye_gate], []))
@@ -165,6 +166,11 @@
 - name: Install uyecast inputs when enabled
   ansible.builtin.include_tasks: uyecast.yml
   when: uye_deploy_uyecast_enabled | bool
+
+# After tg-alerter, which creates the secret of the messages.
+- name: Install uyecat inputs when enabled
+  ansible.builtin.include_tasks: uyecat.yml
+  when: uye_deploy_uyecat_enabled | bool
 
 - name: Install proxy-service environment when enabled
   ansible.builtin.include_tasks: proxy-service.yml

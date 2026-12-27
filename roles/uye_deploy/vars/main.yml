@@ -187,6 +187,21 @@ uye_deploy_group_uyecast:
     - {key: client, repo: ghcr.io/uye-ltd/uyecast-client, project: uyecast, service: uyecast-client,
        manifest: uyecast-client.yml, health: healthy}
 
+# Music catalog (tasks/uyecat.yml). The worker is the server image with another command: an entry of its
+# own with the repository of the server. Order: the server migrates before the new worker starts.
+uye_deploy_uyecat_github_repo: uye-ltd/uyecat
+uye_deploy_group_uyecat:
+  name: uyecat
+  github_repo: "{{ uye_deploy_uyecat_github_repo }}"
+  workflow: deploy.yml
+  images:
+    - {key: server, repo: ghcr.io/uye-ltd/uyecat-server, project: uyecat, service: uyecat-server,
+       manifest: uyecat-server.yml, template: true, health: healthy}
+    - {key: worker, repo: ghcr.io/uye-ltd/uyecat-server, project: uyecat, service: uyecat-worker,
+       manifest: uyecat-worker.yml, template: true, health: healthy}
+    - {key: client, repo: ghcr.io/uye-ltd/uyecat-client, project: uyecat, service: uyecat-client,
+       manifest: uyecat-client.yml, health: healthy}
+
 # Grafana's alerts to a Telegram chat (tasks/tg-alerter.yml).
 uye_deploy_group_tg_alerter:
   name: tg-alerter
@@ -299,6 +314,11 @@ uye_deploy_networks:
   # uyecast: client<->server only (no egress); the client's published port needs the other one.
   - {name: uyecast-net, owner: uyecast, internal: true}
   - {name: uyecast-public, owner: uyecast, internal: false}
+  # uyecat: client<->server on uyecat-net (no egress); the client's published port needs uyecat-public;
+  # the server and the worker ask Spotify, Discogs and Bandcamp over uyecat-egress.
+  - {name: uyecat-net, owner: uyecat, internal: true}
+  - {name: uyecat-public, owner: uyecat, internal: false}
+  - {name: uyecat-egress, owner: uyecat, internal: false}
   # Grafana and Alertmanager post their alerts to http://tg-alerter:8000 (no egress). Their manifests need the
   # network, so their group owns it: it exists also without tg-alerter. tg-alerter-egress reaches Telegram.
   - {name: tg-alerter-net, owner: infra-observability, internal: true}
@@ -343,6 +363,7 @@ uye_deploy_resource_owner_enabled:
   uyepress: "{{ uye_deploy_uyepress_enabled | bool }}"
   uyeradio: "{{ uye_deploy_uyeradio_enabled | bool }}"
   uyecast: "{{ uye_deploy_uyecast_enabled | bool }}"
+  uyecat: "{{ uye_deploy_uyecat_enabled | bool }}"
   tg-alerter: "{{ uye_deploy_tg_alerter_enabled | bool }}"
   proxy-service: "{{ uye_deploy_proxy_service_enabled | bool }}"
   infra-trawl: "{{ uye_deploy_trawl_enabled | bool }}"
@@ -428,6 +449,38 @@ uye_deploy_uyecast_managed_env:
 uye_deploy_uyecast_catalog_env:
   UYECAST_CATALOG__URL: "postgresql+asyncpg://uyecast_app:{{ uye_deploy_uyecast_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/uyecat"
 
+# uyecat (tasks/uyecat.yml). uyecat.env is read by the server and the worker, uyecat-server.env only by
+# the server, so that the worker never gets the URL of the schema owner. Managed values are rewritten
+# every run.
+uye_deploy_uyecat_env_path: /etc/uye-deploy/secrets/uyecat.env
+uye_deploy_uyecat_server_env_path: /etc/uye-deploy/secrets/uyecat-server.env
+uye_deploy_uyecat_managed_env:
+  UYECAT_DB_URL: "postgresql+asyncpg://uyecat_app:{{ uye_deploy_uyecat_app_password }}@{{ uye_deploy_postgres_runtime_endpoint }}/uyecat"
+  UYECAT_DB_PGBOUNCER: "{{ uye_deploy_postgres_pgbouncer_runtime_enabled | bool | lower }}"
+  # Without it Spotify has no search by label.
+  UYECAT_ALLOW_UNDOCUMENTED: "true"
+  UYECAT_NOTIFY_URL: http://tg-alerter:8000
+  # TG_ALERTER_MESSAGES_SECRET of tg-alerter (tasks/tg-alerter.yml).
+  UYECAT_NOTIFY_SECRET: "{{ uye_deploy_uyecat_notify_secret }}"
+  UYECAT_NOTIFY_WEB_URL: https://cat.uye.rocks
+uye_deploy_uyecat_server_managed_env:
+  UYECAT_DB_MIGRATION_URL: "postgresql+asyncpg://uyecat_owner:{{ uye_deploy_uyecat_owner_password }}@postgres:5432/uyecat"
+  UYECAT_API_ENVIRONMENT: production
+  UYECAT_API_HOST: 0.0.0.0
+  UYECAT_API_ALLOWED_HOSTS: cat.uye.rocks,uyecat-server
+  UYECAT_API_SPOTIFY_REDIRECT_URI: https://cat.uye.rocks/spotify/callback
+  UYECAT_KEYCLOAK_ISSUER: https://auth.uye.rocks/realms/uye
+  UYECAT_KEYCLOAK_INTERNAL_URL: http://keycloak:8080/realms/uye
+# What the operator's uyecat_app_env may set, in uyecat.env. UYECAT_CLIENT_ID and _SECRET are those of
+# the Spotify app, not of the Keycloak client.
+uye_deploy_uyecat_operator_keys:
+  - UYECAT_CLIENT_ID
+  - UYECAT_CLIENT_SECRET
+  - UYECAT_DISCOGS_TOKEN
+  - UYECAT_BANDCAMP_COOKIES
+# The secret of the services that post messages to tg-alerter, generated once.
+uye_deploy_uyecat_notify_secret_path: /etc/uye-deploy/secrets/uyecat-notify-secret
+
 # tg-alerter (tasks/tg-alerter.yml). The webhook secret is Grafana's; the bot token and the chat id come
 # from the operator.
 uye_deploy_tg_alerter_env_path: /etc/uye-deploy/secrets/tg-alerter.env
@@ -510,6 +563,13 @@ uye_deploy_uye_gate_uyecast_env:
   APP_SITES__UYECAST__CLIENT_SECRET: "{{ uye_deploy_uye_gate_uyecast_secret }}"
   APP_SITES__UYECAST__ACR_VALUES: "2"
   APP_SITES__UYECAST__MAX_BODY_BYTES: "11534336"
+# The site of the music catalog, only with uye_deploy_uyecat_enabled. No second factor and the default
+# body limit.
+uye_deploy_uye_gate_uyecat_env:
+  APP_SITES__UYECAT__HOST: cat.uye.rocks
+  APP_SITES__UYECAT__UPSTREAM: http://uyecat-server:8040
+  APP_SITES__UYECAT__CLIENT_ID: uyecat
+  APP_SITES__UYECAT__CLIENT_SECRET: "{{ uye_deploy_uye_gate_uyecat_secret }}"
 
 # filebrowser database (tasks/filebrowser.yml). The directory is mounted by compose/filebrowser.yml.
 uye_deploy_filebrowser_database_dir: /var/lib/filebrowser/database

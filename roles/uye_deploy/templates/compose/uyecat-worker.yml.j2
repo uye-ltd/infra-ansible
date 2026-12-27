@@ -1,0 +1,61 @@
+services:
+  uyecat-worker:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uyecat docs/deployment.md. The server image with another command; it waits while
+    # the server has not yet migrated the schema. Built by tasks/uyecat.yml.
+    command: [worker]
+    env_file: /etc/uye-deploy/secrets/uyecat.env
+    environment:
+      # Seconds to finish the current item; below stop_grace_period.
+      UYECAT_WORKER_STOP_TIMEOUT: "50"
+      UYECAT_WORKER_METRICS_PORT: "8044"
+{% if uye_deploy_trawl_enabled | bool %}
+      UYECAT_BANDCAMP_TRAWL_URL: http://trawl:8191
+{% endif %}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    # The catalog build holds the sources in memory. The limit is a guess with room: its need on the
+    # server has not been measured, so watch it.
+    mem_limit: 2g
+    pids_limit: 200
+    stop_grace_period: 60s
+    # The image's check asks the API, which the worker does not have.
+    healthcheck:
+      test: [CMD, uyecat, worker, --check]
+      interval: 30s
+      timeout: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    expose: ["8044"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "8044"
+      uye.telemetry.job: uyecat-worker
+    networks: [egress, postgres, telemetry, alerts{{ ', trawl' if uye_deploy_trawl_enabled | bool else '' }}]
+networks:
+  # To Spotify, Discogs and Bandcamp.
+  egress:
+    external: true
+    name: uyecat-egress
+  postgres:
+    external: true
+    name: postgres-net
+  telemetry:
+    external: true
+    name: telemetry-net
+  # Messages at http://tg-alerter:8000.
+  alerts:
+    external: true
+    name: tg-alerter-net
+{% if uye_deploy_trawl_enabled | bool %}
+  # The fallback of Bandcamp, at http://trawl:8191.
+  trawl:
+    external: true
+    name: trawl-net
+{% endif %}

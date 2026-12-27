@@ -286,6 +286,52 @@ class ReleasePolicyTest(unittest.TestCase):
             module.reconcile(group(images))
         self.assertEqual(calls, [('nginx', DB), ('second', DB), ('nginx', DA)])
 
+    def shared_image_release(self):
+        """Two services of one repository, as the server and the worker of uyecat."""
+        return dict(group([{'key': key, 'repo': 'ghcr.io/uye-ltd/uyecat-server', 'project': 'uyecat',
+                            'service': f'uyecat-{key}'} for key in ('server', 'worker')]),
+                    name='uyecat', github_repo='uye-ltd/uyecat', workflow='deploy.yml')
+
+    def test_services_of_one_image_are_updated_in_order_and_recorded_apart(self):
+        with patch.object(module, 'atomic_write', wraps=REAL_ATOMIC_WRITE):
+            self.assertEqual(module.reconcile(self.shared_image_release())['result'], 'ok')
+        self.assertEqual([call[0]['service'] for call in self.commands], ['uyecat-server', 'uyecat-worker'])
+        self.assertEqual(json.loads((self.state / 'uyecat.json').read_text())['digests'], {'server': DB, 'worker': DB})
+
+    def test_failing_worker_rolls_back_the_server_of_the_same_image(self):
+        def deploy(item, *args):
+            self.commands.append((item, *args))
+            if item['service'] == 'uyecat-worker' and len(args) == 3:
+                raise module.DeployError('update failed; previous signed digest restored')
+        self.mocks[6].side_effect = deploy
+        with self.assertRaisesRegex(module.DeployError, 'previous signed digest restored'):
+            module.reconcile(self.shared_image_release())
+        self.assertEqual([(call[0]['service'], call[1]) for call in self.commands],
+                         [('uyecat-server', DB), ('uyecat-worker', DB), ('uyecat-server', DA)])
+        self.assertFalse((self.state / 'uyecat.json').exists())
+
+    def test_services_of_one_image_render_apart_and_keep_their_rollback_digest(self):
+        release = self.shared_image_release()
+        (self.state / 'rendered').mkdir()
+        repo = release['images'][0]['repo']
+        inspect = json.dumps([{'RepoDigests': [f'{repo}@{DA}']}])
+        manifest = self.state / 'manifest.yml'
+        manifest.write_text('image: __UYE_VERIFIED_IMAGE__\n')
+        with patch.object(module, 'atomic_write', wraps=REAL_ATOMIC_WRITE), \
+             patch.object(module, 'run', return_value=''), \
+             patch.object(module, 'healthy', return_value=None):
+            for item in release['images']:
+                REAL_DEPLOY(dict(item, manifest=str(manifest)), DB, DA)
+        self.assertEqual(sorted(path.name for path in (self.state / 'rendered').iterdir()),
+                         ['uyecat-uyecat-server.yml', 'uyecat-uyecat-worker.yml'])
+        with patch.object(module, 'container', return_value={'Image': DA}), \
+             patch.object(module, 'run', return_value=inspect), \
+             patch.object(module, 'signature', return_value=DA):
+            self.patches[5].stop()
+            for item in release['images']:
+                self.assertEqual(module.previous_image(item, 'identity'), (DA, DA))
+            self.patches[5].start()
+
     def test_partial_multi_image_release_never_mutates(self):
         images = group()['images'] + [{'key': 'second', 'repo': 'ghcr.io/uye-ltd/second',
                                       'project': 'infra-edge', 'service': 'second',
