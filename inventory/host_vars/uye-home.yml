@@ -137,8 +137,8 @@ uye_deploy_uyecast_enabled: true
 # playbooks/uyecast.yml.
 uye_deploy_uyecast_catalog_enabled: false
 # Install with playbooks/uyecat.yml (needs the Postgres tenant, the Keycloak client and the published
-# images); set true after its first successful run. README, "uyecat".
-uye_deploy_uyecat_enabled: false
+# images). README, "uyecat".
+uye_deploy_uyecat_enabled: true
 # Installed with playbooks/tg-alerter.yml. The bot token and the chat id are only on the server.
 uye_deploy_tg_alerter_enabled: true
 # Install with playbooks/proxy-service.yml (needs the Postgres tenant).
