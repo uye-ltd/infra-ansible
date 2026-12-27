@@ -1,0 +1,62 @@
+services:
+  uyecat-server:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uyecat docs/deployment.md. The image has the health check and applies
+    # migrations with the owner DSN before it listens. Built by tasks/uyecat.yml.
+    command: [serve]
+    # The second file holds the owner DSN, which the worker must not get.
+    env_file:
+      - /etc/uye-deploy/secrets/uyecat.env
+      - /etc/uye-deploy/secrets/uyecat-server.env
+{% if uye_deploy_trawl_enabled | bool %}
+    environment:
+      UYECAT_BANDCAMP_TRAWL_URL: http://trawl:8191
+{% endif %}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 512m
+    pids_limit: 200
+    # Running requests get 8 s to finish.
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    expose: ["8040"]
+    labels:
+      uye.telemetry.scrape: "true"
+      uye.telemetry.port: "8040"
+      uye.telemetry.job: uyecat
+    networks: [cat, egress, postgres, auth, gate, telemetry{{ ', trawl' if uye_deploy_trawl_enabled | bool else '' }}]
+networks:
+  cat:
+    external: true
+    name: uyecat-net
+  # To Spotify, Discogs and Bandcamp.
+  egress:
+    external: true
+    name: uyecat-egress
+  postgres:
+    external: true
+    name: postgres-net
+  # Keycloak's signing keys at http://keycloak:8080.
+  auth:
+    external: true
+    name: auth-net
+  # uye-gate calls http://uyecat-server:8040.
+  gate:
+    external: true
+    name: gate-net
+  telemetry:
+    external: true
+    name: telemetry-net
+{% if uye_deploy_trawl_enabled | bool %}
+  # The fallback of Bandcamp, at http://trawl:8191.
+  trawl:
+    external: true
+    name: trawl-net
+{% endif %}

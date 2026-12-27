@@ -35,8 +35,11 @@ uye_deploy_uyeradio_music_paths: []
 uye_deploy_uyeradio_playlist_rules: {}
 # Also adds the login of the scheduler: the client secret in Keycloak and the site of uye-gate.
 uye_deploy_uyecast_enabled: false
-# true gives uyecast the track catalogue of uyecat. Off while uyecat has no data in production.
+# true gives uyecast the track catalogue of uyecat. Off until uyecat has built its catalog once.
 uye_deploy_uyecast_catalog_enabled: false
+# Also adds the login of the music catalog: the client secret in Keycloak, the site of uye-gate and the
+# secret of its messages in tg-alerter.
+uye_deploy_uyecat_enabled: false
 uye_deploy_tg_alerter_enabled: false
 uye_deploy_proxy_service_enabled: false
 # true also connects the uyepress server to TRAWL.

@@ -1,0 +1,123 @@
+---
+# Install or update the music catalog: networks, the server and worker environments (roles/uye_deploy/
+# tasks/uyecat.yml), its client in Keycloak, its site in uye-gate and the secret of its messages in
+# tg-alerter, then the signed release. Requires the uyecat Postgres tenant (postgres.yml), tg-alerter and
+# the infra-keycloak release with its client. Safe to rerun. Order across the repositories: README,
+# "uyecat".
+#
+# The first run needs the Spotify app and the Discogs token, from a file outside the repository; later
+# runs keep them:
+#   -e @/path/outside/repo/uyecat.yml   # uyecat_app_env: {UYECAT_CLIENT_ID: ..., UYECAT_CLIENT_SECRET: ...,
+#                                       #                  UYECAT_DISCOGS_TOKEN: ...}
+# The same mapping takes the optional UYECAT_BANDCAMP_COOKIES.
+- name: Install trusted uyecat release
+  hosts: servers
+  become: true
+  vars:
+    uye_deploy_uyecat_enabled: true
+    uyecat_images: [server, client]
+  pre_tasks:
+    # Before the group is listed in targets.json: a listed group without published images or without its
+    # inputs makes every executor cycle report an error or starts it half configured.
+    - name: Look for the published signed images
+      ansible.builtin.command:
+        argv: [cosign, verify, --certificate-oidc-issuer, https://token.actions.githubusercontent.com,
+               --certificate-identity,
+               "https://github.com/{{ uye_deploy_uyecat_github_repo }}/.github/workflows/deploy.yml@refs/heads/main",
+               "ghcr.io/uye-ltd/uyecat-{{ item }}:latest"]
+      environment:
+        HOME: /var/lib/uye-deploy
+      loop: "{{ uyecat_images }}"
+      register: uyecat_published
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the published signed images
+      ansible.builtin.assert:
+        that: uyecat_published.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+        fail_msg: >-
+          ghcr.io/uye-ltd/uyecat-server and -client must be published by main of
+          {{ uye_deploy_uyecat_github_repo }}, signed and public. Push it, wait for CI and make both packages
+          public first.
+        success_msg: both images are published and signed
+
+    - name: Look for the installed inputs
+      ansible.builtin.command:
+        argv: [grep, -q, "^{{ item }}='..*'", /etc/uye-deploy/secrets/uyecat.env]
+      loop: [UYECAT_CLIENT_ID, UYECAT_CLIENT_SECRET, UYECAT_DISCOGS_TOKEN]
+      register: uyecat_installed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require the Spotify app and the Discogs token
+      ansible.builtin.assert:
+        that: >-
+          uyecat_app_env | default({}) | dict2items | selectattr('key', 'equalto', item.item)
+          | map(attribute='value') | map('string') | map('length') | select('gt', 0) | list | length == 1
+          or (item.rc == 0 and item.item not in uyecat_app_env | default({}))
+        fail_msg: "{{ item.item }} is missing: pass -e @file with uyecat_app_env on the first run"
+        success_msg: "{{ item.item }} present"
+      loop: "{{ uyecat_installed.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # The executor gives one pull 180 seconds.
+    - name: Pull the release in advance
+      ansible.builtin.command:
+        argv: [docker, pull, --quiet, "ghcr.io/uye-ltd/uyecat-{{ item }}:latest"]
+      loop: "{{ uyecat_images }}"
+      changed_when: false
+  roles:
+    - uye_deploy
+  tasks:
+    # A first --check does not write targets.json, so the executor does not know the group yet.
+    - name: Read the installed release groups
+      ansible.builtin.slurp:
+        src: /etc/uye-deploy/targets.json
+      register: uyecat_targets
+
+    # Creates the database and the roles before the server runs its migrations.
+    - name: Provision the uyecat Postgres tenant through the signed Postgres release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-postgres
+
+    # The role has given the realm configuration the client secret; its hook switches the client on.
+    - name: Apply the realm configuration with the client of the catalog
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: infra-keycloak
+
+    - name: Apply the signed uyecat release
+      ansible.builtin.include_role:
+        name: uye_deploy
+        tasks_from: apply.yml
+      vars:
+        uye_deploy_apply_target: uyecat
+      when: >-
+        not ansible_check_mode or
+        'uyecat' in (uyecat_targets.content | b64decode | from_json).groups | map(attribute='name')
+
+    # The container's health check does not cover the database.
+    - name: Require the catalog to reach its database
+      ansible.builtin.command:
+        argv: [docker, exec, uyecat-uyecat-server-1, python, -c,
+               "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8040/ready', timeout=5).read().decode())"]
+      register: uyecat_ready
+      until: uyecat_ready.rc == 0
+      retries: 10
+      delay: 3
+      changed_when: false
+      when: not ansible_check_mode
+
+    # On the port that infra-edge uses.
+    - name: Require the web interface
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8019/healthz
+      when: not ansible_check_mode

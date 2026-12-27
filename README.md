@@ -14,7 +14,7 @@ Ansible playbooks for bootstrapping and configuring uye servers.
 | `edge` | Cloudflare DNS certificate and renewal timer |
 | `wireguard` | WireGuard VPN server |
 | `storage` | Mount block devices, persist in `/etc/fstab` |
-| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, uye-mail-server, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, uyeradio, uyecast, tg-alerter, proxy-service, infra-trawl, uye-gate, Lexikon and SHM applications |
+| `uye_deploy` | Signed release executor (`uye-deploy` + systemd timer) for infra-postgres, uye-mail, uye-mail-server, infra-keycloak, infra-observability, infra-telemetry, infra-mongodb, infra-rabbitmq, infra-edge, infra-portainer and the uyepress, uyeradio, uyecast, uyecat, tg-alerter, proxy-service, infra-trawl, uye-gate, Lexikon and SHM applications |
 
 ## Quick start
 
@@ -264,6 +264,9 @@ ansible-playbook -i inventory/hosts.yml playbooks/uyeradio.yml
 ansible-playbook -i inventory/hosts.yml playbooks/tg-alerter.yml -e @../tg-alerter.yml
 ansible-playbook -i inventory/hosts.yml playbooks/uyecast.yml
 
+# Music catalog (see "uyecat" below for inputs and order)
+ansible-playbook -i inventory/hosts.yml playbooks/uyecat.yml -e @/path/outside/repo/uyecat.yml
+
 # Run everything at once (requires secrets/wireguard.yml)
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml
 ```
@@ -301,6 +304,7 @@ Release groups, in reconcile order, each enabled by an inventory flag (`host_var
 | uyepress | `uye_deploy_uyepress_enabled` | uyepress-server, uyepress-client (`deploy.yml` workflow) | none |
 | uyeradio | `uye_deploy_uyeradio_enabled` | uyeradio-icecast, uyeradio-server, uyeradio-liquidsoap, uyeradio-client (`deploy.yml` workflow) | none |
 | uyecast | `uye_deploy_uyecast_enabled` | uyecast-server, uyecast-client (`deploy.yml` workflow) | none |
+| uyecat | `uye_deploy_uyecat_enabled` | uyecat-server, uyecat-worker (both the server image), uyecat-client (`deploy.yml` workflow) | none |
 | proxy-service | `uye_deploy_proxy_service_enabled` | proxy-service (`deploy.yml` workflow) | none |
 | infra-trawl | `uye_deploy_trawl_enabled` | trawl, the browser-backed page fetcher | none |
 | uye-gate | `uye_deploy_uye_gate_enabled` | uye-gate, the login gateway (`deploy.yml` workflow) | none |
@@ -328,14 +332,15 @@ the telemetry group enabled; see below), `observability.yml` (Grafana needs Keyc
 client secret), `telemetry.yml` (needs observability's ingest network), `mongodb.yml`, `rabbitmq.yml`,
 `uyepress.yml` (needs the uyepress Postgres tenant). `uye-mail.yml` needs Keycloak and telemetry; see
 "uye-mail" for its order with infra-keycloak. `uye-mail-server.yml` comes after it. `uye-gate.yml` comes after `keycloak.yml`,
-`uyeradio.yml` after `uye-gate.yml`. `tg-alerter.yml` and `uyecast.yml` follow "uyecast and tg-alerter". Each
+`uyeradio.yml` after `uye-gate.yml`. `tg-alerter.yml` and `uyecast.yml` follow "uyecast and tg-alerter",
+`uyecat.yml` follows "uyecat". Each
 service playbook enables its group, runs the executor for that group and fails unless the
 result is `ok`. Status of every group: `cat /run/uye-deploy/status.json`.
 
 **A changed manifest or environment.** The executor recreates a service only when its image changes.
 A playbook installs a new manifest under `/etc/uye-deploy/compose/`, but a running container keeps the
 old one until the next release. For uye-gate, the Lexikon backend, the uyepress server,
-uyeradio, uyecast, tg-alerter, Grafana, Alertmanager, uye-mail-server, filebrowser and postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
+uyeradio, uyecast, uyecat, tg-alerter, Grafana, Alertmanager, uye-mail-server, filebrowser and postgres-backup `tasks/recreate.yml` closes this gap: when the manifest differs from the one the container was started
 with, or the environment file changed, any playbook with the role recreates the container with the same
 signed digest.
 
@@ -351,7 +356,7 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `grafana-admin-password`, `grafana-secret-key` | one hex value each, passed to Compose secrets through the executor's process environment |
 | `grafana-tg-alerter-secret` | one hex value, Grafana's fourth Compose secret, Alertmanager's only one and the source of `TG_ALERTER_WEBHOOK_SECRET` |
 | `keycloak.env` | `KC_DB_PASSWORD` (tenant owner password), `KC_BOOTSTRAP_ADMIN_CLIENT_SECRET` |
-| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `UYEPRESS_CLIENT_SECRET` (only with the Keycloak login of uyepress), `UYERADIO_CLIENT_SECRET` (only with uyeradio), `UYECAST_CLIENT_SECRET` (only with uyecast), `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
+| `keycloak-config.env` | realm configuration job: `KC_BOOTSTRAP_ADMIN_CLIENT_{ID,SECRET}`, `UYE_CONFIG_CLIENT_SECRET`, `GRAFANA_CLIENT_SECRET`, `LEXIKON_CLIENT_SECRET`; optional: `UYEPRESS_CLIENT_SECRET` (only with the Keycloak login of uyepress), `UYERADIO_CLIENT_SECRET` (only with uyeradio), `UYECAST_CLIENT_SECRET` (only with uyecast), `UYECAT_CLIENT_SECRET` (only with uyecat), `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_{ID,SECRET}`, whose secrets `keycloak.yml` copies from the Keychain of the control machine |
 | `grafana-oauth-client-secret` | one hex value, the source of `GRAFANA_CLIENT_SECRET` above and Grafana's third Compose secret |
 | `uye-mail/sasl_passwd` | Brevo SMTP login and key, copied from the Keychain of the control machine by `uye-mail.yml` |
 | `uye-mail-server/password` | SHA512-CRYPT hash of the mailbox password, made on the control machine by `uye-mail-server.yml`; optional and not managed: `uye-mail-server/aliases` |
@@ -363,10 +368,13 @@ Postgres tenant job group). Ansible generates each missing value once with
 | `navidrome.env` | `ND_PASSWORDENCRYPTIONKEY`, copied once from the former checkout and never generated: another key makes the stored passwords unreadable (keep a copy outside the server) |
 | `plex/token` | the Plex server's own token for the exporter, written by `plex.yml` |
 | `proxy-service.env` | proxy-service settings: DSNs from the tenant passwords and `APP_ENCRYPTION_KEY` (generated once; keep a copy outside the server) |
-| `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` and the optional `UYEPRESS_CLIENT_SECRET`, `UYERADIO_CLIENT_SECRET` and `UYECAST_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
+| `uye-gate.env` | uye-gate settings: DSNs from the tenant passwords, `LEXIKON_CLIENT_SECRET` and the optional `UYEPRESS_CLIENT_SECRET`, `UYERADIO_CLIENT_SECRET`, `UYECAST_CLIENT_SECRET` and `UYECAT_CLIENT_SECRET` copied from `keycloak-config.env`, and `APP_ENCRYPTION_KEY` (generated once) |
 | `uyepress.env` | uyepress server settings: DSNs from the tenant passwords, session secret, admin hash, app tokens (see below) |
 | `uyecast.env` | uyecast server settings: DSNs from the tenant passwords, the broker URL and, only when enabled, the catalogue DSN |
-| `tg-alerter.env` | `TG_ALERTER_WEBHOOK_SECRET` (copy), `TG_ALERTER_BOT_TOKEN`, `TG_ALERTER_CHAT_ID` and optional `TG_ALERTER_MESSAGE_THREAD_ID` and `TG_ALERTER_HEARTBEAT_URL` from the operator |
+| `uyecat.env` | uyecat server and worker: runtime DSN, the messages secret, fixed settings, and the Spotify app, Discogs token and optional Bandcamp cookies from the operator |
+| `uyecat-server.env` | uyecat server only: DSN of the schema owner and the API settings |
+| `uyecat-notify-secret` | generated once; `UYECAT_NOTIFY_SECRET` of uyecat and `TG_ALERTER_MESSAGES_SECRET` of tg-alerter |
+| `tg-alerter.env` | `TG_ALERTER_WEBHOOK_SECRET` (copy), `TG_ALERTER_MESSAGES_SECRET` (only with uyecat), `TG_ALERTER_BOT_TOKEN`, `TG_ALERTER_CHAT_ID` and optional `TG_ALERTER_MESSAGE_THREAD_ID` and `TG_ALERTER_HEARTBEAT_URL` from the operator |
 | `uyeradio.env` | uyeradio server settings: DSNs from the tenant passwords, the broker URL and `UYERADIO_STREAM_SECRET` (generated once) |
 | `uyeradio-icecast.env` | `UYERADIO_ICECAST_SOURCE_PASSWORD`, `UYERADIO_ICECAST_ADMIN_PASSWORD` |
 | `uyeradio-liquidsoap.env` | copies of the source password and the stream secret from the two files above |
@@ -796,8 +804,8 @@ Runtime contract: its `docs/deployment.md`. Networks: `uyecast-net` (internal; c
 `uyecast-public` (client only; carries `127.0.0.1:8018`), and for the server `postgres-net`, `auth-net`,
 `gate-net`, `telemetry-net` (metrics on 8030 as job `uyecast`) and `rabbitmq-net`. No volumes; back up the
 database `uyecast`, which also holds the covers. `uye_deploy_uyecast_catalog_enabled` gives the server the
-schema `published` of the database `uyecat`, read as `uyecast_app`. `uyecat-schema.yml` creates that schema
-from the checkout `../uyecat`; without data in it the search finds nothing.
+schema `published` of the database `uyecat`, read as `uyecast_app`. The server of uyecat creates that schema
+at start; it is off until uyecat has built its catalog once (see "uyecat").
 
 The images are `ghcr.io/uye-ltd/uyecast-{server,client}`, built and signed by `uye-ltd/uyecast`.
 
@@ -828,9 +836,7 @@ with the role needs steps 1 to 4; until then run the playbooks from the previous
 hold up the rest: its flag stays off until step 11.
 
 1. Images: push `main` of uyecast, wait for CI, make both GHCR packages public.
-2. Tenants: merge infra-postgres `uyecast.conf` and `uyecat.conf`, run `postgres.yml`. The tenant `uyecast`
-   must exist before uyecat's migration grants: without the role it grants nothing and still succeeds. Then
-   `uyecat-schema.yml`, again after every uyecat release with a migration.
+2. Tenants: merge infra-postgres `uyecast.conf` and `uyecat.conf`, run `postgres.yml`.
 3. RabbitMQ: merge the infra-rabbitmq release with the topology and the users `uyecast` and `uyeradio`, run
    `rabbitmq.yml`.
 4. Keycloak: merge the infra-keycloak release with the client `uyecast`. Its job reports `off, no secret`.
@@ -890,6 +896,59 @@ and run `tg-alerter.yml`; it runs without the volume, keeping state in memory. R
 a new commit on its `main`. The heartbeat URL stays in `tg-alerter.env` until removed there by hand. Pause the
 monitor after either way back: without the Watchdog it hears nothing.
 
+### uyecat
+
+**uyecat** collects music catalogs at `https://cat.uye.rocks`, for the VPN and the LAN. Runtime contract: its
+`docs/deployment.md`. Three containers: `uyecat-server` and `uyecat-worker` are one image
+(`ghcr.io/uye-ltd/uyecat-server`) with the commands `serve` and `worker`, `uyecat-client` is nginx on
+`127.0.0.1:8019`. Networks: `uyecat-net` (internal; client and server), `uyecat-public` (the client's port),
+`uyecat-egress` (server and worker: Spotify, Discogs, Bandcamp), and `postgres-net`, `telemetry-net` for both
+(metrics on 8040 as job `uyecat`, on 8044 as job `uyecat-worker`), `auth-net` and `gate-net` for the server,
+`tg-alerter-net` for the worker, and `trawl-net` for both while TRAWL is on. No volumes. infra-postgres dumps
+the database `uyecat` every night; the server holds the data that cannot be collected again.
+
+The server migrates the schema at start with the URL of the owner, which only `uyecat-server.env` holds; the
+worker waits for it. A database that already has an older schema is upgraded the same way.
+
+The first run needs a file outside the repository:
+
+```yaml
+uyecat_app_env:
+  UYECAT_CLIENT_ID: "<Spotify app client id>"
+  UYECAT_CLIENT_SECRET: "<Spotify app client secret>"
+  UYECAT_DISCOGS_TOKEN: "<Discogs personal access token>"
+  # Optional: cookies for bandcamp.com, as "name=value; ...". Remove the line from uyecat.env by hand.
+  # UYECAT_BANDCAMP_COOKIES: "<cookies>"
+```
+
+The Keycloak client secret and the secret of the Telegram messages are generated on the server.
+
+**Rollout**, each playbook with `--check --diff` first. The flag `uye_deploy_uyecat_enabled` is off in
+`host_vars`, so merging changes nothing for uyecat until step 5.
+
+1. Images: push `main` of uyecat, wait for CI, make the GHCR packages `uyecat-server` and `uyecat-client`
+   public.
+2. Spotify dashboard: add the redirect URI `https://cat.uye.rocks/spotify/callback`.
+3. tg-alerter: release the version with `POST /messages`. An older one ignores the secret; messages then fail
+   and uyecat works without them.
+4. Keycloak: merge the infra-keycloak release with the client `uyecat`. Its job reports `off, no secret`.
+5. Merge this repository, then `uyecat.yml -e @/path/outside/repo/uyecat.yml`. It provisions the tenant,
+   writes the env files, restarts tg-alerter and uye-gate once (logins are away for some seconds), applies
+   the realm configuration and installs server, worker and client. Then set
+   `uye_deploy_uyecat_enabled: true` in `host_vars` and merge that: until then every other `uye_deploy`
+   playbook stops instead of dropping the group.
+6. Edge and DNS: `edge-prepare.yml` (certificate), `wireguard.yml --tags dns`, then merge the infra-edge site.
+7. Alerts: merge the infra-observability release with the rules of uyecat.
+8. In Keycloak give yourself the role `editor` of the client `uyecat`, log in at `https://cat.uye.rocks`,
+   connect Spotify on the Settings page and send the test message there.
+9. After the first catalog build, set `uye_deploy_uyecast_catalog_enabled: true` in `host_vars` and run
+   `uyecast.yml`.
+
+**Way back**, in reverse. Revert the infra-edge site first. Set the flag to `false` and run
+`uye-deploy.yml -e uye_deploy_remove_groups=uyecat`, then `keycloak.yml` and `uye-gate.yml`, and
+`sudo docker compose -p uyecat down` on the server; the database stays. A new image is rolled back by the
+executor itself; to go back further, revert on `main` of uyecat and keep the migration files.
+
 ### proxy-service
 
 Compose project `proxy-service`, reconciled after infra-postgres. Networks: `proxy-net` (internal;
@@ -932,7 +991,8 @@ its proxy group; `trawl.yml` with `--check --diff`, then without. A new version 
 Compose project `uye-gate`, the login gateway of the applications. The runtime contract is in the
 [uye-gate README](https://github.com/uye-ltd/uye-gate#runtime-contract). Networks: `auth-net` (Keycloak
 in both directions), `gate-net` (internal; backends: `http://lexikon-api:8000`, with its Keycloak login
-`http://uyepress-server:8010`, `http://uyeradio-server:8020` and `http://uyecast-server:8030`), `postgres-net`,
+`http://uyepress-server:8010`, `http://uyeradio-server:8020`, `http://uyecast-server:8030` and
+`http://uyecat-server:8040`), `postgres-net`,
 `telemetry-net` (metrics on 8000) and `uye-gate-public` for `127.0.0.1:8017`. `gate-net` belongs to the
 Lexikon group, because Lexikon's manifest names it.
 

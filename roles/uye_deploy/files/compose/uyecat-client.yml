@@ -1,0 +1,29 @@
+services:
+  uyecat-client:
+    image: __UYE_VERIFIED_IMAGE__
+    restart: unless-stopped
+    # Runtime contract: uyecat docs/deployment.md. The image has the health check.
+    environment:
+      # Pages; /auth/ and /api/ go from infra-edge to uye-gate.
+      API_UPSTREAM: http://uyecat-server:8040
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 128m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    ports: ["127.0.0.1:8019:8080"]
+    # uyecat-net reaches the server; uyecat-public carries the loopback port for infra-edge.
+    networks: [cat, public]
+networks:
+  cat:
+    external: true
+    name: uyecat-net
+  public:
+    external: true
+    name: uyecat-public

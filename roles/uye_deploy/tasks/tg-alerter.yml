@@ -3,6 +3,8 @@
 #   webhook secret      the value Grafana sends (tasks/observability.yml); enforced every run
 #   bot token, chat id  -e @file with tg_alerter_app_env: {TG_ALERTER_BOT_TOKEN: ..., TG_ALERTER_CHAT_ID: ...};
 #                       each key written when given, kept otherwise
+#   messages secret     only with uye_deploy_uyecat_enabled: the secret of the services that post to
+#                       POST /messages, generated once; a release without that endpoint ignores it
 #   heartbeat           optional TG_ALERTER_HEARTBEAT_URL in the same mapping: a secret URL that tg-alerter
 #                       requests while it reaches Telegram
 - name: Require tg-alerter dependencies
@@ -84,6 +86,43 @@
   loop: "{{ tg_alerter_app_env | default({}) | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
+  no_log: true
+
+- name: Seed the secret of the services that send messages once
+  ansible.builtin.include_tasks: seed-file.yml
+  vars:
+    uye_deploy_secret_file: "{{ uye_deploy_uyecat_notify_secret_path }}"
+  when: uye_deploy_uyecat_enabled | bool
+
+- name: Check the secret of the services that send messages
+  ansible.builtin.stat:
+    path: "{{ uye_deploy_uyecat_notify_secret_path }}"
+  register: uye_deploy_tg_alerter_messages_stat
+  when: uye_deploy_uyecat_enabled | bool
+
+# In check mode the file may not exist yet.
+- name: Read the secret of the services that send messages
+  ansible.builtin.slurp:
+    src: "{{ uye_deploy_uyecat_notify_secret_path }}"
+  register: uye_deploy_tg_alerter_messages_raw
+  when: uye_deploy_uyecat_enabled | bool and (uye_deploy_tg_alerter_messages_stat.stat.exists or not ansible_check_mode)
+  no_log: true
+
+- name: Set or remove the secret of the services that send messages
+  ansible.builtin.lineinfile:
+    path: "{{ uye_deploy_tg_alerter_env_path }}"
+    regexp: '^TG_ALERTER_MESSAGES_SECRET='
+    line: >-
+      TG_ALERTER_MESSAGES_SECRET='{{ uye_deploy_tg_alerter_messages_raw.content | default('') | b64decode | trim }}'
+    state: "{{ (uye_deploy_uyecat_enabled | bool) | ternary('present', 'absent') }}"
+    owner: root
+    group: root
+    mode: '0600'
+    create: true
+  when: >-
+    not uye_deploy_uyecat_enabled | bool
+    or uye_deploy_tg_alerter_messages_raw.content | default('') | length > 0
+  diff: false
   no_log: true
 
 - name: Record the tg-alerter environment checksum after changes
